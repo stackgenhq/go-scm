@@ -9,9 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/drone/go-scm/scm"
 	"strings"
 	"time"
+
+	"github.com/drone/go-scm/scm"
 )
 
 // epochOrISO stores a timestamp as epoch-milliseconds.

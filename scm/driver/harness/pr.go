@@ -178,11 +178,11 @@ func (s *pullService) Close(context.Context, string, int) (*scm.Response, error)
 
 func (s *pullService) Update(ctx context.Context, repo string, number int, input *scm.PullRequestInput) (*scm.PullRequest, *scm.Response, error) {
 	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
-	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	repoID, queryParams, err := getRepoAndQueryParams(harnessURI)
 	if err != nil {
 		return nil, nil, err
 	}
-	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d?%s", repoId, number, queryParams)
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d?%s", repoID, number, queryParams)
 	in := &prInput{}
 	if input.Title != "" {
 		in.Title = input.Title

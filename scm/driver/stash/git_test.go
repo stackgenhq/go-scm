@@ -327,7 +327,7 @@ func TestCreateBranch(t *testing.T) {
 	res, err := client.Git.CreateBranch(context.Background(), "PRJ/my-repo", params)
 
 	if err != nil {
-		t.Errorf("Encountered err while creating branch " + err.Error())
+		t.Errorf("Encountered err while creating branch %v", err)
 	}
 
 	if res.Status != 201 {

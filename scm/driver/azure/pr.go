@@ -51,7 +51,7 @@ func (s *pullService) Merge(ctx context.Context, repo string, number int) (*scm.
 	return nil, scm.ErrNotSupported
 }
 
-func (s *pullService) Update(ctx context.Context, repo string, number int, input *scm.PullRequestInput) (*scm.PullRequest, *scm.Response, error) {
+func (s *pullService) Update(context.Context, string, int, *scm.PullRequestInput) (*scm.PullRequest, *scm.Response, error) {
 	// Azure DevOps does not support updating pull requests directly.
 	// You can only update the title and description by creating a new pull request.
 	return nil, nil, scm.ErrNotSupported
