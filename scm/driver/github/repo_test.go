@@ -583,18 +583,28 @@ func TestHookEvents(t *testing.T) {
 			out: []string{"pull_request"},
 		},
 		{
+			in:  scm.HookEvents{Check: true},
+			out: []string{"check_run", "status"},
+		},
+		{
+			in:  scm.HookEvents{MergeQueue: true},
+			out: []string{"merge_group"},
+		},
+		{
 			in: scm.HookEvents{
 				Branch:             true,
+				Check:              true,
 				Deployment:         true,
 				Issue:              true,
 				IssueComment:       true,
+				MergeQueue:         true,
 				PullRequest:        true,
 				PullRequestComment: true,
 				Push:               true,
 				ReviewComment:      true,
 				Tag:                true,
 			},
-			out: []string{"push", "pull_request", "pull_request_review_comment", "issues", "issue_comment", "create", "delete", "deployment"},
+			out: []string{"push", "pull_request", "pull_request_review_comment", "issues", "issue_comment", "create", "delete", "deployment", "check_run", "status", "merge_group"},
 		},
 	}
 	for i, test := range tests {

@@ -54,7 +54,9 @@ func encodeListOptions(opts scm.ListOptions) string {
 func encodeMemberListOptions(opts scm.ListOptions) string {
 	params := url.Values{}
 	params.Set("membership", "true")
-	params.Set("min_access_level", "30")
+	if opts.Meta.MinAccessLevel != 0 {
+		params.Set("min_access_level", strconv.Itoa(opts.Meta.MinAccessLevel))
+	}
 	if opts.Page != 0 {
 		params.Set("page", strconv.Itoa(opts.Page))
 	}
@@ -67,19 +69,26 @@ func encodeMemberListOptions(opts scm.ListOptions) string {
 func encodeRepoListOptions(opts scm.RepoListOptions) string {
 	params := url.Values{}
 	params.Set("membership", "true")
-	params.Set("min_access_level", "30")
-	if opts.RepoSearchTerm != (scm.RepoSearchTerm{}) {
-		if opts.RepoSearchTerm.RepoName != "" {
-			params.Set("search", opts.RepoSearchTerm.RepoName)
+	if opts.Meta.MinAccessLevel != 0 {
+		params.Set("min_access_level", strconv.Itoa(opts.Meta.MinAccessLevel))
+	}
+	if opts.RepoSearchTerm.RepoName != "" {
+		params.Set("search", opts.RepoSearchTerm.RepoName)
+		// search_namespaces is only valid on the flat /projects endpoint
+		// (used when Group is unset); it lets RepoName match a full
+		// namespaced path, not just a project's own name.
+		if opts.Group == "" {
+			params.Set("search_namespaces", "true")
 		}
 	}
-	if opts.ListOptions != (scm.ListOptions{}) {
-		if opts.ListOptions.Page != 0 {
-			params.Set("page", strconv.Itoa(opts.ListOptions.Page))
-		}
-		if opts.ListOptions.Size != 0 {
-			params.Set("per_page", strconv.Itoa(opts.ListOptions.Size))
-		}
+	if opts.IncludeSubgroups {
+		params.Set("include_subgroups", "true")
+	}
+	if opts.ListOptions.Page != 0 {
+		params.Set("page", strconv.Itoa(opts.ListOptions.Page))
+	}
+	if opts.ListOptions.Size != 0 {
+		params.Set("per_page", strconv.Itoa(opts.ListOptions.Size))
 	}
 	return params.Encode()
 }

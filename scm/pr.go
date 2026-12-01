@@ -22,6 +22,7 @@ type (
 		Fork    string
 		Link    string
 		Diff    string
+		Draft   bool
 		Closed  bool
 		Merged  bool
 		Merge   string
@@ -59,6 +60,7 @@ type (
 		Sha          string
 		BlobID       string
 		PrevFilePath string
+		Patch        string
 	}
 
 	Label struct {
@@ -91,6 +93,12 @@ type (
 		// ListChanges returns the pull request changeset.
 		ListChanges(context.Context, string, int, ListOptions) ([]*Change, *Response, error)
 
+		// GetPRFileDiff returns the changeset for a single file in a pull request.
+		// It returns a nil Change (with a nil error) when the file is not part of
+		// the pull request's changes. Pagination over the pull request's changes is
+		// handled internally.
+		GetPRFileDiff(ctx context.Context, repo string, prNumber int, path string) (*Change, *Response, error)
+
 		// ListComments returns the pull request comment list.
 		ListComments(context.Context, string, int, ListOptions) ([]*Comment, *Response, error)
 
@@ -114,7 +122,18 @@ type (
 		// CreateComment creates a new pull request comment.
 		CreateComment(context.Context, string, int, *CommentInput) (*Comment, *Response, error)
 
+		// EditComment edits an existing pull request comment.
+		EditComment(context.Context, string, int, int, *CommentInput) (*Comment, *Response, error)
+
 		// DeleteComment deletes an pull request comment.
 		DeleteComment(context.Context, string, int, int) (*Response, error)
+
+		// AddReaction adds a reaction to a pull request comment.
+		AddReaction(context.Context, string, int, int, *ReactionInput) (*Reaction, *Response, error)
+
+		// DeleteReaction removes a reaction from a pull request comment. The
+		// reaction id is a string since some providers (e.g. Harness Code)
+		// identify a reaction by its emoji content rather than a numeric id.
+		DeleteReaction(context.Context, string, int, int, string) (*Response, error)
 	}
 )

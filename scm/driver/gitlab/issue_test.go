@@ -215,6 +215,41 @@ func TestIssueCreateComment(t *testing.T) {
 	t.Run("Rate", testRate(res))
 }
 
+func TestIssueEditComment(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://gitlab.com").
+		Put("/api/v4/projects/diaspora/diaspora/issues/1/notes/1").
+		MatchParam("body", "lgtm").
+		Reply(200).
+		Type("application/json").
+		SetHeaders(mockHeaders).
+		File("testdata/issue_note.json")
+
+	input := &scm.CommentInput{
+		Body: "lgtm",
+	}
+
+	client := NewDefault()
+	got, res, err := client.Issues.EditComment(context.Background(), "diaspora/diaspora", 1, 1, input)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	want := new(scm.Comment)
+	raw, _ := os.ReadFile("testdata/issue_note.json.golden")
+	json.Unmarshal(raw, want)
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+
+	t.Run("Request", testRequest(res))
+	t.Run("Rate", testRate(res))
+}
+
 func TestIssueCommentDelete(t *testing.T) {
 	defer gock.Off()
 
@@ -289,6 +324,61 @@ func TestIssueUnlock(t *testing.T) {
 
 	client := NewDefault()
 	res, err := client.Issues.Unlock(context.Background(), "diaspora/diaspora", 1)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	t.Run("Request", testRequest(res))
+	t.Run("Rate", testRate(res))
+}
+
+func TestIssueAddReaction(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://gitlab.com").
+		Post("/api/v4/projects/diaspora/diaspora/issues/1/notes/1/award_emoji").
+		MatchParam("name", "thumbsup").
+		Reply(201).
+		Type("application/json").
+		SetHeaders(mockHeaders).
+		File("testdata/award_emoji.json")
+
+	input := &scm.ReactionInput{
+		Content: "thumbsup",
+	}
+
+	client := NewDefault()
+	got, res, err := client.Issues.AddReaction(context.Background(), "diaspora/diaspora", 1, 1, input)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	want := new(scm.Reaction)
+	raw, _ := os.ReadFile("testdata/award_emoji.json.golden")
+	_ = json.Unmarshal(raw, want)
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+
+	t.Run("Request", testRequest(res))
+	t.Run("Rate", testRate(res))
+}
+
+func TestIssueDeleteReaction(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://gitlab.com").
+		Delete("/api/v4/projects/diaspora/diaspora/issues/1/notes/1/award_emoji/344").
+		Reply(204).
+		Type("application/json").
+		SetHeaders(mockHeaders)
+
+	client := NewDefault()
+	res, err := client.Issues.DeleteReaction(context.Background(), "diaspora/diaspora", 1, 1, "344")
 	if err != nil {
 		t.Error(err)
 		return

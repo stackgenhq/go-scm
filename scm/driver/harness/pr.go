@@ -6,14 +6,15 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/drone/go-scm/scm/driver/internal/null"
-
 	"github.com/drone/go-scm/scm"
+	"github.com/drone/go-scm/scm/driver/internal/null"
 )
 
 type pullService struct {
@@ -49,8 +50,16 @@ func (s *pullService) List(ctx context.Context, repo string, opts scm.PullReques
 	return convertPullRequestList(out), res, err
 }
 
-func (s *pullService) ListComments(context.Context, string, int, scm.ListOptions) ([]*scm.Comment, *scm.Response, error) {
-	return nil, nil, scm.ErrNotSupported
+func (s *pullService) ListComments(ctx context.Context, repo string, index int, opts scm.ListOptions) ([]*scm.Comment, *scm.Response, error) {
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d/activities?kind=comment&kind=change-comment&%s&%s", repoId, index, encodeListOptions(opts), queryParams)
+	out := []*prCommentResponse{}
+	res, err := s.client.do(ctx, "GET", path, nil, &out)
+	return convertCommentList(out), res, err
 }
 
 func (s *pullService) ListCommits(ctx context.Context, repo string, index int, opts scm.ListOptions) ([]*scm.Commit, *scm.Response, error) {
@@ -75,6 +84,29 @@ func (s *pullService) ListChanges(ctx context.Context, repo string, number int, 
 	out := []*fileDiff{}
 	res, err := s.client.do(ctx, "POST", path, nil, &out)
 	return convertFileDiffs(out), res, err
+}
+
+// GetPRFileDiff returns the changeset for a single file in a pull request.
+// Harness Code's diff endpoint accepts a path query parameter, so only the
+// requested file's diff is fetched.
+func (s *pullService) GetPRFileDiff(ctx context.Context, repo string, prNumber int, filePath string) (*scm.Change, *scm.Response, error) {
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d/diff?%s&path=%s", repoId, prNumber, queryParams, url.QueryEscape(filePath))
+	out := []*fileDiff{}
+	res, err := s.client.do(ctx, "POST", path, nil, &out)
+	if err != nil {
+		return nil, res, err
+	}
+	for _, change := range convertFileDiffs(out) {
+		if change.Path == filePath || change.PrevFilePath == filePath {
+			return change, res, nil
+		}
+	}
+	return nil, res, nil
 }
 
 func (s *pullService) Create(ctx context.Context, repo string, input *scm.PullRequestInput) (*scm.PullRequest, *scm.Response, error) {
@@ -110,8 +142,30 @@ func (s *pullService) CreateComment(ctx context.Context, repo string, prNumber i
 	return convertComment(out), res, err
 }
 
-func (s *pullService) DeleteComment(context.Context, string, int, int) (*scm.Response, error) {
-	return nil, scm.ErrNotSupported
+func (s *pullService) EditComment(ctx context.Context, repo string, prNumber int, id int, input *scm.CommentInput) (*scm.Comment, *scm.Response, error) {
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d/comments/%d?%s", repoId, prNumber, id, queryParams)
+	in := &prComment{
+		Text: input.Body,
+	}
+	out := new(prCommentResponse)
+	res, err := s.client.do(ctx, "PATCH", path, in, out)
+	return convertComment(out), res, err
+}
+
+func (s *pullService) DeleteComment(ctx context.Context, repo string, prNumber int, id int) (*scm.Response, error) {
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d/comments/%d?%s", repoId, prNumber, id, queryParams)
+	res, err := s.client.do(ctx, "DELETE", path, nil, nil)
+	return res, err
 }
 
 func (s *pullService) Merge(ctx context.Context, repo string, index int) (*scm.Response, error) {
@@ -310,10 +364,12 @@ func convertCommit(src *commit) *scm.Commit {
 		Author: scm.Signature{
 			Name:  src.Author.Identity.Name,
 			Email: src.Author.Identity.Email,
+			Date:  src.Author.When,
 		},
 		Committer: scm.Signature{
 			Name:  src.Committer.Identity.Name,
 			Email: src.Committer.Identity.Email,
+			Date:  src.Committer.When,
 		},
 	}
 }
@@ -335,6 +391,7 @@ func convertFileDiff(diff *fileDiff) *scm.Change {
 		Sha:          diff.SHA,
 		BlobID:       "",
 		PrevFilePath: diff.OldPath,
+		Patch:        string(diff.Patch),
 	}
 }
 
@@ -344,6 +401,14 @@ func convertPullRequestList(from []*pr) []*scm.PullRequest {
 		to = append(to, convertPullRequest(v))
 	}
 	return to
+}
+
+func convertCommentList(src []*prCommentResponse) []*scm.Comment {
+	dst := []*scm.Comment{}
+	for _, v := range src {
+		dst = append(dst, convertComment(v))
+	}
+	return dst
 }
 
 func convertComment(comment *prCommentResponse) *scm.Comment {
@@ -360,5 +425,48 @@ func convertComment(comment *prCommentResponse) *scm.Comment {
 		},
 		Created: time.UnixMilli(comment.Created),
 		Updated: time.UnixMilli(comment.Updated),
+	}
+}
+
+// AddReaction adds a reaction to a pull request comment. The emoji is passed as
+// a path parameter (Harness Code has no request body on create); the returned
+// object carries the emoji and author but no numeric id or timestamp.
+func (s *pullService) AddReaction(ctx context.Context, repo string, prNumber, commentID int, input *scm.ReactionInput) (*scm.Reaction, *scm.Response, error) {
+	if input == nil {
+		return nil, nil, errors.New("reaction input is nil")
+	}
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d/comments/%d/reactions/%s?%s", repoId, prNumber, commentID, url.PathEscape(input.Content), queryParams)
+	out := new(reactionResponse)
+	res, err := s.client.do(ctx, "POST", path, nil, out)
+	return convertReaction(out), res, err
+}
+
+// DeleteReaction removes a reaction from a pull request comment. Harness Code
+// identifies a reaction by its emoji rather than a numeric id, so reactionID is
+// expected to be the emoji content (e.g. "plusone").
+func (s *pullService) DeleteReaction(ctx context.Context, repo string, prNumber, commentID int, reactionID string) (*scm.Response, error) {
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/pullreq/%d/comments/%d/reactions/%s?%s", repoId, prNumber, commentID, url.PathEscape(reactionID), queryParams)
+	return s.client.do(ctx, "DELETE", path, nil, nil)
+}
+
+type reactionResponse struct {
+	Emoji  string    `json:"emoji"`
+	Author principal `json:"author"`
+}
+
+func convertReaction(src *reactionResponse) *scm.Reaction {
+	return &scm.Reaction{
+		Content: src.Emoji,
+		User:    convertUser(src.Author),
 	}
 }

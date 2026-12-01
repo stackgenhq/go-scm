@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/drone/go-scm/scm"
 	"github.com/google/go-cmp/cmp"
@@ -116,6 +117,38 @@ func TestWebhooks(t *testing.T) {
 			after:  "testdata/webhooks/pull_request_merged.json.golden",
 			obj:    new(scm.PullRequestHook),
 		},
+		// pull request merged by a Harness Code version that does not send merge_sha: Merge stays empty
+		{
+			event:  "pullreq_merged",
+			before: "testdata/webhooks/pull_request_merged_without_merge_sha.json",
+			after:  "testdata/webhooks/pull_request_merged_without_merge_sha.json.golden",
+			obj:    new(scm.PullRequestHook),
+		},
+		// pull request reviewer added
+		{
+			event:  "pullreq_reviewer_added",
+			before: "testdata/webhooks/pull_request_reviewer_added.json",
+			after:  "testdata/webhooks/pull_request_reviewer_added.json.golden",
+			obj:    new(scm.PullRequestHook),
+		},
+
+		//
+		// merge queue events
+		//
+		// merge queue checks requested
+		{
+			event:  "merge_queue_checks_requested",
+			before: "testdata/webhooks/merge_queue_checks_requested.json",
+			after:  "testdata/webhooks/merge_queue_checks_requested.json.golden",
+			obj:    new(scm.MergeQueueHook),
+		},
+		// merge queue checks canceled
+		{
+			event:  "merge_queue_checks_canceled",
+			before: "testdata/webhooks/merge_queue_checks_canceled.json",
+			after:  "testdata/webhooks/merge_queue_checks_canceled.json.golden",
+			obj:    new(scm.MergeQueueHook),
+		},
 	}
 
 	for _, test := range tests {
@@ -174,4 +207,54 @@ func TestWebhooks(t *testing.T) {
 }
 func secretFunc(scm.Webhook) (string, error) {
 	return "topsecret", nil
+}
+
+func TestConvertHookCommitDate(t *testing.T) {
+	tests := []struct {
+		name string
+		when string
+		want string
+	}{
+		{name: "utc", when: "2023-12-05T11:59:39Z", want: "2023-12-05T11:59:39Z"},
+		{name: "offset", when: "2024-03-07T03:18:51-08:00", want: "2024-03-07T03:18:51-08:00"},
+		{name: "fractional seconds", when: "2023-02-09T17:12:10.976Z", want: "2023-02-09T17:12:10.976Z"},
+		{name: "missing", when: "", want: ""},
+		{name: "malformed", when: "not-a-timestamp", want: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw := []byte(`{
+				"sha": "700b3dab8e7a5cebf5e1ce54e7dd5bde60099912",
+				"message": "Asd",
+				"author": {"identity": {"name": "Abhinav Singh", "email": "abhinav.singh@harness.io"}, "when": "` +
+				test.when + `"},
+				"committer": {"identity": {"name": "Harness", "email": "noreply@harness.io"}, "when": "` +
+				test.when + `"}
+			}`)
+
+			in := new(hookCommit)
+			if err := json.Unmarshal(raw, in); err != nil {
+				t.Fatal(err)
+			}
+
+			got := convertHookCommit(*in)
+
+			var want time.Time
+			if test.want != "" {
+				parsed, err := time.Parse(time.RFC3339, test.want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = parsed
+			}
+
+			if !got.Author.Date.Equal(want) {
+				t.Errorf("author date = %v, want %v", got.Author.Date, want)
+			}
+			if !got.Committer.Date.Equal(want) {
+				t.Errorf("committer date = %v, want %v", got.Committer.Date, want)
+			}
+		})
+	}
 }

@@ -214,6 +214,40 @@ func TestIssueCreateComment(t *testing.T) {
 	t.Run("Rate", testRate(res))
 }
 
+func TestIssueEditComment(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.github.com").
+		Patch("/repos/octocat/hello-world/issues/comments/1").
+		Reply(200).
+		Type("application/json").
+		SetHeaders(mockHeaders).
+		File("testdata/issue_comment.json")
+
+	input := &scm.CommentInput{
+		Body: "what?",
+	}
+
+	client := NewDefault()
+	got, res, err := client.Issues.EditComment(context.Background(), "octocat/hello-world", 1, 1, input)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	want := new(scm.Comment)
+	raw, _ := os.ReadFile("testdata/issue_comment.json.golden")
+	_ = json.Unmarshal(raw, want)
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+
+	t.Run("Request", testRequest(res))
+	t.Run("Rate", testRate(res))
+}
+
 func TestIssueCommentDelete(t *testing.T) {
 	defer gock.Off()
 
@@ -226,6 +260,60 @@ func TestIssueCommentDelete(t *testing.T) {
 
 	client := NewDefault()
 	res, err := client.Issues.DeleteComment(context.Background(), "octocat/hello-world", 1, 1)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	t.Run("Request", testRequest(res))
+	t.Run("Rate", testRate(res))
+}
+
+func TestIssueAddReaction(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.github.com").
+		Post("/repos/octocat/hello-world/issues/comments/1/reactions").
+		Reply(201).
+		Type("application/json").
+		SetHeaders(mockHeaders).
+		File("testdata/reaction.json")
+
+	input := &scm.ReactionInput{
+		Content: "heart",
+	}
+
+	client := NewDefault()
+	got, res, err := client.Issues.AddReaction(context.Background(), "octocat/hello-world", 1, 1, input)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	want := new(scm.Reaction)
+	raw, _ := os.ReadFile("testdata/reaction.json.golden")
+	_ = json.Unmarshal(raw, want)
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+
+	t.Run("Request", testRequest(res))
+	t.Run("Rate", testRate(res))
+}
+
+func TestIssueDeleteReaction(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.github.com").
+		Delete("/repos/octocat/hello-world/issues/comments/1/reactions/1").
+		Reply(204).
+		Type("application/json").
+		SetHeaders(mockHeaders)
+
+	client := NewDefault()
+	res, err := client.Issues.DeleteReaction(context.Background(), "octocat/hello-world", 1, 1, "1")
 	if err != nil {
 		t.Error(err)
 		return

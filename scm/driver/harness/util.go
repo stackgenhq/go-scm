@@ -18,6 +18,8 @@ const (
 	projectIdentifier = "projectIdentifier"
 	orgIdentifier     = "orgIdentifier"
 	routingId         = "routingId"
+	defaultSortKey    = "path"
+	defaultOrder      = "asc"
 )
 
 func buildHarnessURI(account, organization, project, repo string) (uri string) {
@@ -74,6 +76,12 @@ func encodeListOptions(opts scm.ListOptions) string {
 	}
 	if opts.Size != 0 {
 		params.Set("limit", strconv.Itoa(opts.Size))
+	}
+	if opts.SortKey != "" {
+		params.Set("sort", opts.SortKey)
+	}
+	if opts.Order != "" {
+		params.Set("order", opts.Order)
 	}
 	return params.Encode()
 }

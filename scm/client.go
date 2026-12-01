@@ -72,6 +72,7 @@ type (
 	// parameters.
 	BranchListOptions struct {
 		SearchTerm      string
+		IncludeCommit   bool
 		PageListOptions ListOptions
 	}
 
@@ -80,6 +81,12 @@ type (
 	RepoListOptions struct {
 		ListOptions
 		RepoSearchTerm
+		// Group specifies a group/organization to list repositories from.
+		// When set, only repositories in this group are returned.
+		Group string
+		// IncludeSubgroups includes repositories from subgroups (GitLab-specific).
+		// Only applicable when Group is set.
+		IncludeSubgroups bool
 	}
 
 	// RepoSearchTerm specifies searchable parameters.
@@ -91,16 +98,19 @@ type (
 	// ListOptions specifies optional pagination
 	// parameters.
 	ListOptions struct {
-		URL  string
-		Page int
-		Size int
+		URL     string
+		Page    int
+		Size    int
+		SortKey string
+		Order   string
 
 		Meta    AdditionalInfo
 		MaxPage int
 	}
 
 	AdditionalInfo struct {
-		Language bool
+		Language       bool
+		MinAccessLevel int
 	}
 
 	// Client manages communication with a version control
@@ -174,7 +184,7 @@ func (c *Client) Do(ctx context.Context, in *Request) (*Response, error) {
 	}
 	// hack to prevent the client from un-escaping the
 	// encoded github path parameters when parsing the url.
-	if strings.Contains(in.Path, "%2F") {
+	if strings.Contains(in.Path, "%2F") && c.Driver == DriverGithub {
 		req.URL.Opaque = strings.Split(req.URL.RawPath, "?")[0]
 	}
 

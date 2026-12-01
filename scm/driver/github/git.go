@@ -54,8 +54,13 @@ func (s *gitService) ListBranches(ctx context.Context, repo string, opts scm.Lis
 }
 
 func (s *gitService) ListBranchesV2(ctx context.Context, repo string, opts scm.BranchListOptions) ([]*scm.Reference, *scm.Response, error) {
-	// Github doesnt provide support listing based on searchTerm
-	// Hence calling the ListBranches
+	if opts.SearchTerm != "" {
+		// pagination is not supported for matching refs API from github
+		path := fmt.Sprintf("repos/%s/git/matching-refs/heads/%s?%s", repo, opts.SearchTerm, encodeListOptions(opts.PageListOptions))
+		out := []*ref{}
+		res, err := s.client.do(ctx, "GET", path, nil, &out)
+		return convertRefList(out), res, err
+	}
 	return s.ListBranches(ctx, repo, opts.PageListOptions)
 }
 
@@ -67,10 +72,10 @@ func (s *gitService) ListCommits(ctx context.Context, repo string, opts scm.Comm
 }
 
 func (s *gitService) ListTags(ctx context.Context, repo string, opts scm.ListOptions) ([]*scm.Reference, *scm.Response, error) {
-	path := fmt.Sprintf("repos/%s/tags?%s", repo, encodeListOptions(opts))
-	out := []*branch{}
+	path := fmt.Sprintf("repos/%s/git/refs/tags?%s", repo, encodeListOptions(opts))
+	out := []*ref{}
 	res, err := s.client.do(ctx, "GET", path, nil, &out)
-	return convertTagList(out), res, err
+	return convertRefList(out), res, err
 }
 
 func (s *gitService) ListChanges(ctx context.Context, repo, ref string, _ scm.ListOptions) ([]*scm.Change, *scm.Response, error) {
@@ -85,6 +90,12 @@ func (s *gitService) CompareChanges(ctx context.Context, repo, source, target st
 	out := new(compare)
 	res, err := s.client.do(ctx, "GET", path, nil, &out)
 	return convertChangeList(out.Files), res, err
+}
+
+// CompareChangesV2 is the same as CompareChanges: GitHub has no API that
+// compares two commits directly, only against their merge base.
+func (s *gitService) CompareChangesV2(ctx context.Context, repo, source, target string, opts scm.ListOptions) ([]*scm.Change, *scm.Response, error) {
+	return s.CompareChanges(ctx, repo, source, target, opts)
 }
 
 type createBranch struct {
@@ -164,7 +175,23 @@ func convertCommit(from *commit) *scm.Commit {
 			Login:  from.Committer.Login,
 			Avatar: from.Committer.AvatarURL,
 		},
+		Files: convertFileList(from.Files),
 	}
+}
+
+func convertFileList(from []*file) []scm.Files {
+	to := []scm.Files{}
+	for _, v := range from {
+		if v == nil {
+			continue
+		}
+		to = append(to, scm.Files{
+			Sha:      v.BlobID,
+			FileName: v.Filename,
+			Status:   v.Status,
+		})
+	}
+	return to
 }
 
 func convertBranchList(from []*branch) []*scm.Reference {
@@ -191,10 +218,10 @@ func convertRef(from *ref) *scm.Reference {
 	}
 }
 
-func convertTagList(from []*branch) []*scm.Reference {
+func convertRefList(from []*ref) []*scm.Reference {
 	to := []*scm.Reference{}
 	for _, v := range from {
-		to = append(to, convertTag(v))
+		to = append(to, convertRef(v))
 	}
 	return to
 }

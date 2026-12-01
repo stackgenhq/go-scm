@@ -53,19 +53,41 @@ func (s *repositoryService) FindPerms(ctx context.Context, repo string) (*scm.Pe
 }
 
 func (s *repositoryService) List(ctx context.Context, opts scm.ListOptions) ([]*scm.Repository, *scm.Response, error) {
+	return s.list(ctx, scm.RepoListOptions{
+		ListOptions: opts,
+	})
+}
+
+func (s *repositoryService) list(ctx context.Context, opts scm.RepoListOptions) ([]*scm.Repository, *scm.Response, error) {
 	queryParams := fmt.Sprintf("%s=%s&%s=%s&%s=%s&%s=%s",
 		projectIdentifier, s.client.project, orgIdentifier, s.client.organization, accountIdentifier, s.client.account,
 		routingId, s.client.account)
 
-	path := fmt.Sprintf("api/v1/repos?sort=path&order=asc&%s&%s", encodeListOptions(opts), queryParams)
+	if opts.RepoSearchTerm.RepoName != "" {
+		queryParams = fmt.Sprintf("%s&query=%s", queryParams, opts.RepoSearchTerm.RepoName)
+	}
+
+	if opts.ListOptions.SortKey == "" {
+		opts.ListOptions.SortKey = defaultSortKey
+	}
+
+	if opts.ListOptions.Order == "" {
+		opts.ListOptions.Order = defaultOrder
+	}
+
+	path := fmt.Sprintf("api/v1/repos?%s&%s", encodeListOptions(opts.ListOptions), queryParams)
 	out := []*repository{}
 	res, err := s.client.do(ctx, "GET", path, nil, &out)
 	return convertRepositoryList(out), res, err
 }
 
 func (s *repositoryService) ListV2(ctx context.Context, opts scm.RepoListOptions) ([]*scm.Repository, *scm.Response, error) {
-	// harness does not support search filters, hence calling List api without search filtering
-	return s.List(ctx, opts.ListOptions)
+	return s.list(ctx, opts)
+}
+
+func (s *repositoryService) ListNamespace(ctx context.Context, _ string, opts scm.ListOptions) ([]*scm.Repository, *scm.Response, error) {
+	// Client already has context about namespace
+	return s.List(ctx, opts)
 }
 
 func (s *repositoryService) ListHooks(ctx context.Context, repo string, opts scm.ListOptions) ([]*scm.Hook, *scm.Response, error) {
@@ -74,7 +96,13 @@ func (s *repositoryService) ListHooks(ctx context.Context, repo string, opts scm
 	if err != nil {
 		return nil, nil, err
 	}
-	path := fmt.Sprintf("api/v1/repos/%s/webhooks?sort=display_name&order=asc&%s&%s", repoId, encodeListOptions(opts), queryParams)
+	if opts.SortKey == "" {
+		opts.SortKey = "display_name"
+	}
+	if opts.Order == "" {
+		opts.Order = "asc"
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/webhooks?%s&%s", repoId, encodeListOptions(opts), queryParams)
 	out := []*hook{}
 	res, err := s.client.do(ctx, "GET", path, nil, &out)
 	return convertHookList(out), res, err
@@ -104,7 +132,28 @@ func (s *repositoryService) CreateHook(ctx context.Context, repo string, input *
 }
 
 func (s *repositoryService) CreateStatus(ctx context.Context, repo string, ref string, input *scm.StatusInput) (*scm.Status, *scm.Response, error) {
-	return nil, nil, scm.ErrNotSupported
+	harnessURI := buildHarnessURI(s.client.account, s.client.organization, s.client.project, repo)
+	repoId, queryParams, err := getRepoAndQueryParams(harnessURI)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := fmt.Sprintf("api/v1/repos/%s/checks/commits/%s?%s", repoId, ref, queryParams)
+	summary := input.Desc
+	if summary == "" {
+		summary = input.Title
+	}
+	in := &checkReportInput{
+		Identifier: input.Label,
+		Status:     convertToHarnessCheckStatus(input.State),
+		Summary:    summary,
+		Link:       input.Target,
+		Payload: checkPayload{
+			Kind: "raw",
+		},
+	}
+	out := new(check)
+	res, err := s.client.do(ctx, "PUT", path, in, out)
+	return convertCheck(out), res, err
 }
 
 func (s *repositoryService) UpdateHook(ctx context.Context, repo, id string, input *scm.HookInput) (*scm.Hook, *scm.Response, error) {
@@ -145,6 +194,24 @@ type (
 		NumOpenPulls   int    `json:"num_open_pulls"`
 		NumMergedPulls int    `json:"num_merged_pulls"`
 		GitURL         string `json:"git_url"`
+	}
+	// harness commit status check report input.
+	checkReportInput struct {
+		Identifier string       `json:"identifier"`
+		Status     string       `json:"status"`
+		Summary    string       `json:"summary,omitempty"`
+		Link       string       `json:"link,omitempty"`
+		Payload    checkPayload `json:"payload"`
+	}
+	checkPayload struct {
+		Kind string `json:"kind"`
+	}
+	// harness commit status check resource.
+	check struct {
+		Identifier string `json:"identifier"`
+		Status     string `json:"status"`
+		Summary    string `json:"summary"`
+		Link       string `json:"link"`
 	}
 	hook struct {
 		Created               int      `json:"created"`
@@ -189,6 +256,51 @@ func convertRepository(src *repository) *scm.Repository {
 		Link:      src.GitURL,
 		// Created:   time.Unix(src.Created, 0),
 		//		Updated:   time.Unix(src.Updated, 0),
+	}
+}
+
+func convertCheck(from *check) *scm.Status {
+	return &scm.Status{
+		State:  convertFromHarnessCheckStatus(from.Status),
+		Label:  from.Identifier,
+		Desc:   from.Summary,
+		Target: from.Link,
+	}
+}
+
+// convertToHarnessCheckStatus maps a scm.State to the Harness Code
+// status check status string.
+func convertToHarnessCheckStatus(from scm.State) string {
+	switch from {
+	case scm.StatePending:
+		return "pending"
+	case scm.StateRunning:
+		return "running"
+	case scm.StateSuccess:
+		return "success"
+	case scm.StateFailure:
+		return "failure"
+	default:
+		return "error"
+	}
+}
+
+// convertFromHarnessCheckStatus maps a Harness Code status check status
+// string to a scm.State.
+func convertFromHarnessCheckStatus(from string) scm.State {
+	switch from {
+	case "pending":
+		return scm.StatePending
+	case "running":
+		return scm.StateRunning
+	case "success", "failure_ignored":
+		return scm.StateSuccess
+	case "failure":
+		return scm.StateFailure
+	case "error":
+		return scm.StateError
+	default:
+		return scm.StateUnknown
 	}
 }
 

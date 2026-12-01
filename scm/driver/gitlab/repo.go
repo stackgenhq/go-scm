@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/drone/go-scm/scm"
 	"github.com/drone/go-scm/scm/driver/internal/null"
@@ -110,8 +111,21 @@ func (s *repositoryService) List(ctx context.Context, opts scm.ListOptions) ([]*
 }
 
 func (s *repositoryService) ListV2(ctx context.Context, opts scm.RepoListOptions) ([]*scm.Repository, *scm.Response, error) {
-	// We pass the repo searchTerm in the query params and gitlab filters repos based on this search term
-	path := fmt.Sprintf("api/v4/projects?%s", encodeRepoListOptions(opts))
+	// When Group is specified, use the group projects endpoint to list repositories in that group
+	// Otherwise, use the general projects endpoint filtered by membership
+	var path string
+	if opts.Group != "" {
+		path = fmt.Sprintf("api/v4/groups/%s/projects?%s", encode(opts.Group), encodeRepoListOptions(opts))
+	} else {
+		path = fmt.Sprintf("api/v4/projects?%s", encodeRepoListOptions(opts))
+	}
+	out := []*repository{}
+	res, err := s.client.do(ctx, "GET", path, nil, &out)
+	return convertRepositoryList(out), res, err
+}
+
+func (s *repositoryService) ListNamespace(ctx context.Context, namespace string, opts scm.ListOptions) ([]*scm.Repository, *scm.Response, error) {
+	path := fmt.Sprintf("api/v4/groups/%s/projects?%s", namespace, encodeMemberListOptions(opts))
 	out := []*repository{}
 	res, err := s.client.do(ctx, "GET", path, nil, &out)
 	return convertRepositoryList(out), res, err
@@ -159,6 +173,9 @@ func (s *repositoryService) CreateHook(ctx context.Context, repo string, input *
 	if input.Events.Tag {
 		params.Set("tag_push_events", "true")
 	}
+	if input.Events.Pipeline {
+		params.Set("pipeline_events", "true")
+	}
 
 	path := fmt.Sprintf("api/v4/projects/%s/hooks?%s", encode(repo), params.Encode())
 	out := new(hook)
@@ -166,10 +183,23 @@ func (s *repositoryService) CreateHook(ctx context.Context, repo string, input *
 	return convertHook(out), res, err
 }
 
+// descriptionMaxLength is the longest commit status description GitLab accepts.
+const descriptionMaxLength = 255
+
+// ErrDescriptionTooLong is returned when a commit status description exceeds
+// the maximum length GitLab accepts. GitLab rejects such requests with a
+// validation error whose body this driver cannot surface, so the request is
+// refused before it is sent.
+var ErrDescriptionTooLong = fmt.Errorf("description must be %d characters or fewer", descriptionMaxLength)
+
 func (s *repositoryService) CreateStatus(ctx context.Context, repo, ref string, input *scm.StatusInput) (*scm.Status, *scm.Response, error) {
+	if utf8.RuneCountInString(input.Desc) > descriptionMaxLength {
+		return nil, nil, ErrDescriptionTooLong
+	}
 	params := url.Values{}
 	params.Set("state", convertFromState(input.State))
 	params.Set("name", input.Label)
+	params.Set("description", input.Desc)
 	params.Set("target_url", input.Target)
 	path := fmt.Sprintf("api/v4/projects/%s/statuses/%s?%s", encode(repo), ref, params.Encode())
 	out := new(status)
@@ -186,7 +216,7 @@ func (s *repositoryService) DeleteHook(ctx context.Context, repo string, id stri
 	return s.client.do(ctx, "DELETE", path, nil, nil)
 }
 
-// helper function to convert from the gogs repository list to
+// helper function to convert from the gitlab repository list to
 // the common repository structure.
 func convertRepositoryList(from []*repository) []*scm.Repository {
 	to := []*scm.Repository{}
@@ -196,7 +226,7 @@ func convertRepositoryList(from []*repository) []*scm.Repository {
 	return to
 }
 
-// helper function to convert from the gogs repository structure
+// helper function to convert from the gitlab repository structure
 // to the common repository structure.
 func convertRepository(from *repository) *scm.Repository {
 	to := &scm.Repository{
@@ -205,8 +235,8 @@ func convertRepository(from *repository) *scm.Repository {
 		Name:       from.Path,
 		Branch:     from.DefaultBranch,
 		Archived:   from.Archived,
-		Private:    convertPrivate(from.Visibility),
-		Visibility: convertVisibility(from.Visibility),
+		Private:    scm.ConvertPrivate(from.Visibility),
+		Visibility: scm.ConvertVisibility(from.Visibility),
 		Clone:      from.HTTPURL,
 		CloneSSH:   from.SSHURL,
 		Link:       from.WebURL,
@@ -323,28 +353,6 @@ func convertFromState(from scm.State) string {
 		return "canceled"
 	default:
 		return "failed"
-	}
-}
-
-func convertPrivate(from string) bool {
-	switch from {
-	case "public", "":
-		return false
-	default:
-		return true
-	}
-}
-
-func convertVisibility(from string) scm.Visibility {
-	switch from {
-	case "public":
-		return scm.VisibilityPublic
-	case "private":
-		return scm.VisibilityPrivate
-	case "internal":
-		return scm.VisibilityInternal
-	default:
-		return scm.VisibilityUndefined
 	}
 }
 

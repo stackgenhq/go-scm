@@ -7,6 +7,7 @@ package scm
 import (
 	"errors"
 	"net/http"
+	"time"
 )
 
 var (
@@ -35,6 +36,40 @@ type (
 		Commit  Commit
 		Sender  User
 		Commits []Commit
+		// Forced is true when the push was a force push (only set by Github).
+		Forced bool `json:",omitempty"`
+	}
+
+	// PipelineHook
+	PipelineHook struct {
+		Commit      Commit
+		Execution   Execution
+		PullRequest PullRequest
+		Repo        Repository
+		Sender      User
+	}
+
+	// CheckHook represents a CI check/status event, eg github
+	// check_run and status, gitlab pipeline jobs and bitbucket
+	// commit_status. A single provider event may carry more than
+	// one check (eg a gitlab pipeline reports per-job), so the
+	// checks are batched into a single hook.
+	CheckHook struct {
+		Checks []Check
+		Repo   Repository
+		Sender User
+	}
+
+	// Check represents a single CI check or commit status.
+	Check struct {
+		Name        string
+		Status      ExecutionStatus
+		Conclusion  string
+		TargetURL   string
+		Sha         string
+		Started     time.Time
+		Completed   time.Time
+		PullRequest *PullRequest
 	}
 
 	// BranchHook represents a branch or tag event,
@@ -53,6 +88,18 @@ type (
 		Repo   Repository
 		Action Action
 		Sender User
+	}
+
+	// MergeQueueHook represents a merge-queue event, eg harness
+	// merge_queue_checks_requested/merge_queue_checks_canceled and
+	// github merge_group. Sha is the temporary merge-queue commit the
+	// checks run against, Branch is the branch it will land on.
+	MergeQueueHook struct {
+		Action Action
+		Repo   Repository
+		Sender User
+		Branch string
+		Sha    string
 	}
 
 	// IssueHook represents an issue event, eg issues.
@@ -144,9 +191,12 @@ func (h *PushHook) Repository() Repository               { return h.Repo }
 func (h *BranchHook) Repository() Repository             { return h.Repo }
 func (h *DeployHook) Repository() Repository             { return h.Repo }
 func (h *TagHook) Repository() Repository                { return h.Repo }
+func (h *MergeQueueHook) Repository() Repository         { return h.Repo }
 func (h *IssueHook) Repository() Repository              { return h.Repo }
 func (h *IssueCommentHook) Repository() Repository       { return h.Repo }
 func (h *PullRequestHook) Repository() Repository        { return h.Repo }
 func (h *PullRequestCommentHook) Repository() Repository { return h.Repo }
 func (h *ReviewCommentHook) Repository() Repository      { return h.Repo }
 func (h *ReleaseHook) Repository() Repository            { return h.Repo }
+func (h *PipelineHook) Repository() Repository           { return h.Repo }
+func (h *CheckHook) Repository() Repository              { return h.Repo }

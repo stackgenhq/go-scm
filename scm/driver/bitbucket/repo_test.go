@@ -61,26 +61,172 @@ func TestRepositoryFind_NotFound(t *testing.T) {
 	}
 }
 
-func TestRepositoryPerms(t *testing.T) {
+func TestRepositoryPerms_Admin(t *testing.T) {
 	defer gock.Off()
 
 	gock.New("https://api.bitbucket.org").
-		Get("/2.0/user/permissions/repositories").
-		// MatchParam("repository.full_name", `"atlassian/stash-example-plugin"`).
+		Get("/2.0/user/workspaces/atlassian/permissions/repositories").
+		MatchParam("pagelen", "1").
 		Reply(200).
 		Type("application/json").
-		File("testdata/perms.json")
+		File("testdata/user_repo_perm_admin.json")
 
 	client, _ := New("https://api.bitbucket.org")
 	got, _, err := client.Repositories.FindPerms(context.Background(), "atlassian/stash-example-plugin")
 	if err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
 
-	want := new(scm.Perm)
-	raw, _ := os.ReadFile("testdata/perms.json.golden")
-	json.Unmarshal(raw, &want)
+	want := &scm.Perm{Pull: true, Push: true, Admin: true}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+}
 
+func TestRepositoryPerms_Write(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/atlassian/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_write.json")
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.Repositories.FindPerms(context.Background(), "atlassian/stash-example-plugin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := &scm.Perm{Pull: true, Push: true, Admin: false}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+}
+
+func TestRepositoryPerms_Read(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/atlassian/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_read.json")
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.Repositories.FindPerms(context.Background(), "atlassian/stash-example-plugin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := &scm.Perm{Pull: true, Push: false, Admin: false}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+}
+
+func TestRepositoryPerms_NoAccess(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/atlassian/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_empty.json")
+
+	client, _ := New("https://api.bitbucket.org")
+	_, _, err := client.Repositories.FindPerms(context.Background(), "atlassian/stash-example-plugin")
+	if err == nil {
+		t.Fatal("Expected error when user has no access")
+	}
+}
+
+func TestRepositoryPermsWithWorkspaceInURL(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/my-workspace/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_admin.json")
+
+	client, _ := New("https://api.bitbucket.org/repositories/my-workspace")
+	got, _, err := client.Repositories.FindPerms(context.Background(), "my-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := &scm.Perm{Pull: true, Push: true, Admin: true}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+}
+
+func TestRepositoryPermsWithWorkspaceInURLAndFullRepoName(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/my-workspace/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_admin.json")
+
+	client, _ := New("https://api.bitbucket.org/repositories/my-workspace")
+	got, _, err := client.Repositories.FindPerms(context.Background(), "my-workspace/my-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := &scm.Perm{Pull: true, Push: true, Admin: true}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+}
+
+func TestRepositoryPermsIterateWorkspaces(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces").
+		MatchParam("page", "1").
+		MatchParam("pagelen", "100").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_workspaces.json")
+
+	// my-workspace: no access
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/my-workspace/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_empty.json")
+
+	// team-workspace: admin
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces/team-workspace/permissions/repositories").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/user_repo_perm_admin.json")
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.Repositories.FindPerms(context.Background(), "test-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := &scm.Perm{Pull: true, Push: true, Admin: true}
 	if diff := cmp.Diff(got, want); diff != "" {
 		t.Errorf("Unexpected Results")
 		t.Log(diff)
@@ -90,57 +236,71 @@ func TestRepositoryPerms(t *testing.T) {
 func TestRepositoryList(t *testing.T) {
 	defer gock.Off()
 
+	// Workspace list (sorted)
 	gock.New("https://api.bitbucket.org").
-		Get("/2.0/repositories").
-		MatchParam("after", "PLACEHOLDER").
+		Get("/2.0/user/workspaces").
+		Reply(200).
+		Type("application/json").
+		BodyString(`{"values": [{"workspace": {"slug": "atlassian"}}], "next": ""}`)
+
+	// Count query (pagelen=1 to read "size" field)
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian").
 		MatchParam("pagelen", "1").
-		MatchParam("role", "member").
+		Reply(200).
+		Type("application/json").
+		BodyString(`{"values": [{}], "size": 1, "next": ""}`)
+
+	// Actual data fetch
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian").
 		Reply(200).
 		Type("application/json").
 		File("testdata/repos-2.json")
 
-	gock.New("https://api.bitbucket.org").
-		Get("/2.0/repositories").
-		MatchParam("pagelen", "1").
-		MatchParam("role", "member").
-		Reply(200).
-		Type("application/json").
-		File("testdata/repos.json")
-
-	got := []*scm.Repository{}
 	opts := scm.ListOptions{Size: 1}
 	client, _ := New("https://api.bitbucket.org")
 
-	for {
-		repos, res, err := client.Repositories.List(context.Background(), opts)
-		if err != nil {
-			t.Error(err)
-		}
-		got = append(got, repos...)
-
-		opts.Page = res.Page.Next
-		opts.URL = res.Page.NextURL
-
-		if opts.Page == 0 && opts.URL == "" {
-			break
-		}
+	got, _, err := client.Repositories.List(context.Background(), opts)
+	if err != nil {
+		t.Error(err)
 	}
 
-	want := []*scm.Repository{}
-	raw, _ := os.ReadFile("testdata/repos.json.golden")
-	json.Unmarshal(raw, &want)
+	if len(got) != 1 {
+		t.Errorf("Expected 1 repository, got %d", len(got))
+	}
 
-	if diff := cmp.Diff(got, want); diff != "" {
-		t.Errorf("Unexpected Results")
-		t.Log(diff)
+	if len(got) > 0 {
+		if got[0].Namespace != "atlassian" {
+			t.Errorf("Expected namespace 'atlassian', got '%s'", got[0].Namespace)
+		}
+		if got[0].Name != "stash-example-plugin" {
+			t.Errorf("Expected name 'stash-example-plugin', got '%s'", got[0].Name)
+		}
 	}
 }
 
 func TestRepositoryListV2(t *testing.T) {
 	defer gock.Off()
 
+	// Workspace list (sorted)
 	gock.New("https://api.bitbucket.org").
-		Get("/2.0/repositories").
+		Get("/2.0/user/workspaces").
+		Reply(200).
+		Type("application/json").
+		BodyString(`{"values": [{"workspace": {"slug": "atlassian"}}], "next": ""}`)
+
+	// Count query (pagelen=1 to read "size" field)
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		BodyString(`{"values": [{}], "size": 1, "next": ""}`)
+
+	// Actual data fetch with search filter
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian").
 		MatchParam("q", "name~\\\"plugin1\\\"").
 		MatchParam("role", "member").
 		Reply(200).
@@ -164,6 +324,62 @@ func TestRepositoryListV2(t *testing.T) {
 	if diff := cmp.Diff(got, want); diff != "" {
 		t.Errorf("Unexpected Results")
 		t.Log(diff)
+	}
+}
+
+func TestRepositoryListWithPartialWorkspaceFailure(t *testing.T) {
+	defer gock.Off()
+
+	// Workspace list (sorted)
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/user/workspaces").
+		Reply(200).
+		Type("application/json").
+		BodyString(`{"values": [{"workspace": {"slug": "workspace-1"}}, {"workspace": {"slug": "workspace-2"}}], "next": ""}`)
+
+	// First workspace: count query fails with 403
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/workspace-1").
+		MatchParam("pagelen", "1").
+		Reply(403).
+		Type("application/json").
+		BodyString(`{"error": {"message": "Access denied"}}`)
+
+	// Second workspace: count query succeeds
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/workspace-2").
+		MatchParam("pagelen", "1").
+		Reply(200).
+		Type("application/json").
+		BodyString(`{"values": [{}], "size": 1, "next": ""}`)
+
+	// Second workspace: actual data fetch
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/workspace-2").
+		Reply(200).
+		Type("application/json").
+		File("testdata/repos-2.json")
+
+	opts := scm.ListOptions{Size: 1}
+	client, _ := New("https://api.bitbucket.org")
+
+	got, _, err := client.Repositories.List(context.Background(), opts)
+	if err != nil {
+		t.Error(err)
+	}
+
+	// Should still get repositories from workspace-2 even though workspace-1 failed
+	if len(got) != 1 {
+		t.Errorf("Expected 1 repository from accessible workspace, got %d", len(got))
+	}
+
+	if len(got) > 0 {
+		if got[0].Namespace != "atlassian" {
+			t.Errorf("Expected namespace 'atlassian', got '%s'", got[0].Namespace)
+		}
+		if got[0].Name != "stash-example-plugin" {
+			t.Errorf("Expected name 'stash-example-plugin', got '%s'", got[0].Name)
+		}
 	}
 }
 

@@ -26,6 +26,34 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+func TestSplitWithStrategy(t *testing.T) {
+	tests := []struct {
+		value    string
+		strategy SplitStrategy
+		owner    string
+		name     string
+	}{
+		// first separator (default) - unchanged behaviour
+		{"octocat/hello-world", SplitFirstSeparator, "octocat", "hello-world"},
+		{"octocat/hello/world", SplitFirstSeparator, "octocat", "hello/world"},
+		{"hello-world", SplitFirstSeparator, "", "hello-world"},
+		{"", SplitFirstSeparator, "", ""},
+		// last separator - nested subgroups
+		{"group1/group2/group3/repo", SplitLastSeparator, "group1/group2/group3", "repo"},
+		{"group1/group2/grp2repo", SplitLastSeparator, "group1/group2", "grp2repo"},
+		{"gitlab-org/hello-world", SplitLastSeparator, "gitlab-org", "hello-world"},
+		{"repo", SplitLastSeparator, "", "repo"},
+		{"", SplitLastSeparator, "", ""},
+	}
+	for _, test := range tests {
+		owner, name := SplitWithStrategy(test.value, test.strategy)
+		if owner != test.owner || name != test.name {
+			t.Errorf("SplitWithStrategy(%q,%v) = (%q,%q), want (%q,%q)",
+				test.value, test.strategy, owner, name, test.owner, test.name)
+		}
+	}
+}
+
 func TestJoin(t *testing.T) {
 	got, want := Join("octocat", "hello-world"), "octocat/hello-world"
 	if got != want {
@@ -236,6 +264,45 @@ func TestIsHash(t *testing.T) {
 	for _, test := range tests {
 		if got, want := IsHash(test.name), test.tag; got != want {
 			t.Errorf("Got IsHash %v, want %v", got, want)
+		}
+	}
+}
+
+func TestConvertVisibility(t *testing.T) {
+	tests := []struct {
+		in  string
+		out Visibility
+	}{
+		{"public", 1},
+		{"", 0},
+		{"private", 3},
+		{"internal", 2},
+		{"invalid", 0},
+		{"unknown", 0},
+	}
+
+	for _, test := range tests {
+		if got, want := ConvertVisibility(test.in), test.out; got != want {
+			t.Errorf("Want %d for %v type, got %d", want, test.in, got)
+		}
+	}
+}
+
+func TestConvertPrivate(t *testing.T) {
+	tests := []struct {
+		in  string
+		out bool
+	}{
+		{"public", false},
+		{"", false},
+		{"private", true},
+		{"internal", true},
+		{"invalid", true},
+	}
+
+	for _, test := range tests {
+		if got, want := ConvertPrivate(test.in), test.out; got != want {
+			t.Errorf("Want private %v, got %v", want, got)
 		}
 	}
 }

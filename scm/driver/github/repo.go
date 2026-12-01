@@ -117,12 +117,30 @@ func (s *RepositoryService) List(ctx context.Context, opts scm.ListOptions) ([]*
 	return s.convertRepositoryList(ctx, out, opts.Meta), res, err
 }
 
+// ListWithAffiliation returns the user repository list filtered by affiliation.
+// affiliation can be: "owner", "collaborator", "organization_member", or comma-separated combinations.
+// Example: "owner,collaborator" returns repos where user is owner or collaborator.
+func (s *RepositoryService) ListWithAffiliation(ctx context.Context, opts scm.ListOptions, affiliation string) ([]*scm.Repository, *scm.Response, error) {
+	path := fmt.Sprintf("user/repos?%s", encodeListOptionsWithAffiliation(opts, affiliation))
+	out := []*repository{}
+	res, err := s.client.do(ctx, "GET", path, nil, &out)
+	return s.convertRepositoryList(ctx, out, opts.Meta), res, err
+}
+
 // ListV2 returns the user repository list based on the searchTerm passed.
 func (s *RepositoryService) ListV2(ctx context.Context, opts scm.RepoListOptions) ([]*scm.Repository, *scm.Response, error) {
 	path := fmt.Sprintf("search/repositories?%s", encodeRepoListOptions(opts))
 	out := new(searchRepositoryList)
 	res, err := s.client.do(ctx, "GET", path, nil, &out)
 	return s.convertRepositoryList(ctx, out.Repositories, opts.Meta), res, err
+}
+
+// ListNamespace returns the orgs' repository list.
+func (s *RepositoryService) ListNamespace(ctx context.Context, namespace string, opts scm.ListOptions) ([]*scm.Repository, *scm.Response, error) {
+	path := fmt.Sprintf("orgs/%s/repos?%s", namespace, encodeListOptions(opts))
+	out := []*repository{}
+	res, err := s.client.do(ctx, "GET", path, nil, &out)
+	return s.convertRepositoryList(ctx, out, opts.Meta), res, err
 }
 
 // List returns the github app installation repository list.
@@ -225,7 +243,7 @@ func (s *RepositoryService) DeleteHook(ctx context.Context, repo, id string) (*s
 	return s.client.do(ctx, "DELETE", path, nil, nil)
 }
 
-// helper function to convert from the gogs repository list to
+// helper function to convert from the github repository list to
 // the common repository structure.
 func (s *RepositoryService) convertRepositoryList(ctx context.Context, from []*repository, additional scm.AdditionalInfo) []*scm.Repository {
 	to := []*scm.Repository{}
@@ -249,7 +267,7 @@ func (s *RepositoryService) convertRepositoryList(ctx context.Context, from []*r
 	return to
 }
 
-// helper function to convert from the gogs repository structure
+// helper function to convert from the github repository structure
 // to the common repository structure.
 func convertRepository(from *repository) *scm.Repository {
 	if from == nil {
@@ -268,7 +286,7 @@ func convertRepository(from *repository) *scm.Repository {
 		Branch:     from.DefaultBranch,
 		Archived:   from.Archived,
 		Private:    from.Private,
-		Visibility: convertVisibility(from.Visibility),
+		Visibility: scm.ConvertVisibility(from.Visibility),
 		Clone:      from.CloneURL,
 		CloneSSH:   from.SSHURL,
 		Created:    from.CreatedAt,
@@ -321,20 +339,14 @@ func convertFromHookEvents(from scm.HookEvents) []string {
 	if from.Deployment {
 		events = append(events, "deployment")
 	}
-	return events
-}
-
-func convertVisibility(from string) scm.Visibility {
-	switch from {
-	case "public":
-		return scm.VisibilityPublic
-	case "private":
-		return scm.VisibilityPrivate
-	case "internal":
-		return scm.VisibilityInternal
-	default:
-		return scm.VisibilityUndefined
+	if from.Check {
+		events = append(events, "check_run")
+		events = append(events, "status")
 	}
+	if from.MergeQueue {
+		events = append(events, "merge_group")
+	}
+	return events
 }
 
 type status struct {

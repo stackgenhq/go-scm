@@ -16,6 +16,7 @@ const (
 	defaultLimit = 25
 )
 
+// Deprecated: use encodeListOptionsV2 instead.
 func encodeListOptions(opts scm.ListOptions) string {
 	params := url.Values{}
 	if opts.Page > 1 {
@@ -111,7 +112,7 @@ func encodePullRequestListOptions(opts scm.PullRequestListOptions) string {
 	if opts.Open && opts.Closed {
 		params.Set("state", "all")
 	} else if opts.Closed {
-		params.Set("state", "closed")
+		params.Set("state", "declined")
 	}
 	return params.Encode()
 }

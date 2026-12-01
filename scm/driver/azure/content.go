@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/drone/go-scm/scm"
 )
@@ -128,6 +129,7 @@ func (s *contentService) List(ctx context.Context, repo, path, ref string, _ scm
 	}
 	endpoint := fmt.Sprintf("%s/%s/_apis/git/repositories/%s/items?scopePath=%s&recursionLevel=Full&$format=json", s.client.owner, s.client.project, repo, path)
 	endpoint += generateURIFromRef(ref)
+	endpoint += "&api-version=6.0"
 	out := new(contentList)
 	res, err := s.client.do(ctx, "GET", endpoint, nil, &out)
 	return convertContentInfoList(out.Value), res, err
@@ -203,10 +205,31 @@ func convertContentInfo(from *content) *scm.ContentInfo {
 	return to
 }
 
+// isCommitID reports whether ref is a Git object ID, i.e. exactly 40 hex
+// digits. Azure rejects a versionType=commit value that is not, so a branch
+// name that happens to be 40 characters long must not take the commit path.
+func isCommitID(ref string) bool {
+	if len(ref) != 40 {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		switch c := ref[i]; {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f':
+		case c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func generateURIFromRef(ref string) (uri string) {
 	if ref != "" {
-		if len(ref) == 40 {
+		if isCommitID(ref) {
 			return fmt.Sprintf("&versionDescriptor.versionType=commit&versionDescriptor.version=%s", ref)
+		} else if strings.HasPrefix(ref, "refs/tags/") {
+			return fmt.Sprintf("&versionDescriptor.versionType=tag&versionDescriptor.version=%s", scm.TrimRef(ref))
 		} else {
 			return fmt.Sprintf("&versionDescriptor.versionType=branch&versionDescriptor.version=%s", ref)
 		}

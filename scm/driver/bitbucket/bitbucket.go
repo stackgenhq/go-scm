@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/url"
@@ -102,22 +103,34 @@ func (c *wrapper) do(ctx context.Context, method, path string, in, out interface
 			body := &bytes.Buffer{}
 			writer := multipart.NewWriter(body)
 			fw, err := writer.CreateFormField("files")
+			if err != nil {
+				return nil, err
+			}
 			_, err = io.Copy(fw, strings.NewReader(content.File))
 			if err != nil {
 				return nil, err
 			}
 			fw, err = writer.CreateFormField("message")
+			if err != nil {
+				return nil, err
+			}
 			_, err = io.Copy(fw, strings.NewReader(content.Message))
 			if err != nil {
 				return nil, err
 			}
 			fw, err = writer.CreateFormField("author")
+			if err != nil {
+				return nil, err
+			}
 			_, err = io.Copy(fw, strings.NewReader(content.Author))
 			if err != nil {
 				return nil, err
 			}
 			if content.Branch != "" {
 				fw, err = writer.CreateFormField("branch")
+				if err != nil {
+					return nil, err
+				}
 				_, err = io.Copy(fw, strings.NewReader(content.Branch))
 				if err != nil {
 					return nil, err
@@ -152,6 +165,7 @@ func (c *wrapper) do(ctx context.Context, method, path string, in, out interface
 	} else if res.Status > 300 {
 		err := new(Error)
 		json.NewDecoder(res.Body).Decode(err)
+		err.StatusCode = res.Status
 		return res, err
 	}
 
@@ -187,12 +201,19 @@ type link struct {
 
 // Error represents a Bitbucket error.
 type Error struct {
-	Type string `json:"type"`
-	Data struct {
+	StatusCode int    // HTTP status code; not from JSON, stamped by do()
+	Type       string `json:"type"`
+	Data       struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
 
 func (e *Error) Error() string {
-	return e.Data.Message
+	if e.Data.Message != "" {
+		return e.Data.Message
+	}
+	if e.StatusCode > 0 {
+		return fmt.Sprintf("bitbucket: http status %d", e.StatusCode)
+	}
+	return "bitbucket: unknown error"
 }

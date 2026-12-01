@@ -24,14 +24,20 @@ func TestWebhooks(t *testing.T) {
 		after  string
 		obj    interface{}
 	}{
-		//
 		// push events
-		//
+
 		// push hooks
 		{
 			event:  "push",
 			before: "testdata/webhooks/push.json",
 			after:  "testdata/webhooks/push.json.golden",
+			obj:    new(scm.PushHook),
+		},
+		// forced push hooks
+		{
+			event:  "push",
+			before: "testdata/webhooks/push_forced.json",
+			after:  "testdata/webhooks/push_forced.json.golden",
 			obj:    new(scm.PushHook),
 		},
 		// push tag create hooks
@@ -173,6 +179,19 @@ func TestWebhooks(t *testing.T) {
 			after:  "testdata/webhooks/pr_unlabeled.json.golden",
 			obj:    new(scm.PullRequestHook),
 		},
+		{
+			event:  "pull_request_review",
+			before: "testdata/webhooks/pr_review_submitted.json",
+			after:  "testdata/webhooks/pr_review_submitted.json.golden",
+			obj:    new(scm.PullRequestHook),
+		},
+
+		{
+			event:  "pull_request_review",
+			before: "testdata/webhooks/pr_review_edited.json",
+			after:  "testdata/webhooks/pr_review_edited.json.golden",
+			obj:    new(scm.PullRequestHook),
+		},
 
 		//
 		// deployment
@@ -234,6 +253,42 @@ func TestWebhooks(t *testing.T) {
 			before: "testdata/webhooks/release_released.json",
 			after:  "testdata/webhooks/release_released.json.golden",
 			obj:    new(scm.ReleaseHook),
+		},
+		{
+			event:  "workflow_run",
+			before: "testdata/webhooks/pipeline_hook.json",
+			after:  "testdata/webhooks/pipeline_hook.json.golden",
+			obj:    new(scm.PipelineHook),
+		},
+		//
+		// check_run / status
+		//
+		{
+			event:  "check_run",
+			before: "testdata/webhooks/check_run.json",
+			after:  "testdata/webhooks/check_run.json.golden",
+			obj:    new(scm.CheckHook),
+		},
+		{
+			event:  "status",
+			before: "testdata/webhooks/status.json",
+			after:  "testdata/webhooks/status.json.golden",
+			obj:    new(scm.CheckHook),
+		},
+		//
+		// merge queue events
+		//
+		{
+			event:  "merge_group",
+			before: "testdata/webhooks/merge_group_checks_requested.json",
+			after:  "testdata/webhooks/merge_group_checks_requested.json.golden",
+			obj:    new(scm.MergeQueueHook),
+		},
+		{
+			event:  "merge_group",
+			before: "testdata/webhooks/merge_group_destroyed.json",
+			after:  "testdata/webhooks/merge_group_destroyed.json.golden",
+			obj:    new(scm.MergeQueueHook),
 		},
 	}
 

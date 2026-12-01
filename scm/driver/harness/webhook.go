@@ -43,10 +43,13 @@ func (s *webhookService) Parse(req *http.Request, fn scm.SecretFunc) (scm.Webhoo
 		hook, err = s.parseBranchHook(data)
 	case "tag_created", "tag_deleted":
 		hook, err = s.parseTagHook(data)
-	case "pullreq_created", "pullreq_reopened", "pullreq_branch_updated", "pullreq_closed", "pullreq_merged":
+	case "pullreq_created", "pullreq_reopened", "pullreq_branch_updated", "pullreq_closed", "pullreq_merged",
+		"pullreq_reviewer_added":
 		hook, err = s.parsePullRequestHook(data)
 	case "pullreq_comment_created":
 		hook, err = s.parsePullRequestCommentHook(data)
+	case "merge_queue_checks_requested", "merge_queue_checks_canceled":
+		hook, err = s.parseMergeQueueHook(data)
 	default:
 		return nil, scm.ErrUnknownEvent
 	}
@@ -117,6 +120,12 @@ func (s *webhookService) parseTagHook(data []byte) (scm.Webhook, error) {
 	return convertTagHook(dst), err
 }
 
+func (s *webhookService) parseMergeQueueHook(data []byte) (scm.Webhook, error) {
+	dst := new(mergeQueueHook)
+	err := json.Unmarshal(data, dst)
+	return convertMergeQueueHook(dst), err
+}
+
 // native data structures
 type (
 	repo struct {
@@ -140,10 +149,13 @@ type (
 		State         string      `json:"state"`
 		IsDraft       bool        `json:"is_draft"`
 		Title         string      `json:"title"`
+		Description   string      `json:"description"`
 		SourceRepoID  int         `json:"source_repo_id"`
 		SourceBranch  string      `json:"source_branch"`
 		TargetRepoID  int         `json:"target_repo_id"`
 		TargetBranch  string      `json:"target_branch"`
+		MergeBaseSHA  string      `json:"merge_base_sha"`
+		MergeSHA      string      `json:"merge_sha"`
 		MergeStrategy interface{} `json:"merge_strategy"`
 		Author        principal   `json:"author"`
 		PrURL         string      `json:"pr_url"`
@@ -171,6 +183,7 @@ type (
 	hookCommit struct {
 		Sha     string `json:"sha"`
 		Message string `json:"message"`
+		URL     string `json:"url"`
 		Author  struct {
 			Identity struct {
 				Name  string `json:"name"`
@@ -231,6 +244,18 @@ type (
 		HeadCommit hookCommit `json:"head_commit"`
 		Comment    comment    `json:"comment"`
 	}
+	// harness merge queue webhook payload
+	mergeQueueHook struct {
+		Trigger    string            `json:"trigger"`
+		Repo       repo              `json:"repo"`
+		Principal  principal         `json:"principal"`
+		MergeQueue mergeQueueSegment `json:"merge_queue"`
+		CommitSHA  string            `json:"commit_sha"`
+	}
+
+	mergeQueueSegment struct {
+		Branch string `json:"branch"`
+	}
 )
 
 // native data structure conversion
@@ -259,6 +284,17 @@ func convertPushHook(src *pushHook) *scm.PushHook {
 	}
 }
 
+// parseHookTime parses an RFC 3339 timestamp from a webhook payload. Harness always
+// sends RFC 3339, but a malformed value must not fail the enclosing payload, so the
+// zero time is returned on error.
+func parseHookTime(raw string) time.Time {
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
+}
+
 func convertHookCommit(c hookCommit) scm.Commit {
 	return scm.Commit{
 		Sha:     c.Sha,
@@ -266,11 +302,14 @@ func convertHookCommit(c hookCommit) scm.Commit {
 		Author: scm.Signature{
 			Name:  c.Author.Identity.Name,
 			Email: c.Author.Identity.Email,
+			Date:  parseHookTime(c.Author.When),
 		},
 		Committer: scm.Signature{
 			Name:  c.Committer.Identity.Name,
 			Email: c.Committer.Identity.Email,
+			Date:  parseHookTime(c.Committer.When),
 		},
+		Link: c.URL,
 	}
 }
 
@@ -303,6 +342,16 @@ func convertTagHook(dst *pushHook) *scm.TagHook {
 	}
 }
 
+func convertMergeQueueHook(src *mergeQueueHook) *scm.MergeQueueHook {
+	return &scm.MergeQueueHook{
+		Action: convertMergeQueueAction(src.Trigger),
+		Repo:   convertRepo(src.Repo),
+		Sender: convertUser(src.Principal),
+		Branch: src.MergeQueue.Branch,
+		Sha:    src.CommitSHA,
+	}
+}
+
 func convertRef(dst *pushHook) scm.Reference {
 	return scm.Reference{
 		Name: dst.Ref.Name,
@@ -322,6 +371,8 @@ func convertPRAction(src string) (action scm.Action) {
 		return scm.ActionClose
 	case "pullreq_merged":
 		return scm.ActionMerge
+	case "pullreq_reviewer_added":
+		return scm.ActionReviewerAdded
 	default:
 		return scm.ActionUnknown
 	}
@@ -349,19 +400,43 @@ func convertTagAction(src string) (action scm.Action) {
 	}
 }
 
+func convertMergeQueueAction(src string) (action scm.Action) {
+	switch strings.ToLower(src) {
+	case "merge_queue_checks_requested":
+		return scm.ActionChecksRequested
+	case "merge_queue_checks_canceled":
+		return scm.ActionChecksCanceled
+	default:
+		return scm.ActionUnknown
+	}
+}
+
 func convertPullReq(pr pullReq, ref ref, commit hookCommit) scm.PullRequest {
 	return scm.PullRequest{
 		Number: pr.Number,
 		Title:  pr.Title,
+		Body:   pr.Description,
 		Closed: pr.State != "open",
 		Source: pr.SourceBranch,
 		Target: pr.TargetBranch,
 		Merged: pr.State == "merged",
+		Merge:  pr.MergeSHA,
 		Fork:   "fork",
 		Link:   pr.PrURL,
+		Draft:  pr.IsDraft,
 		Sha:    commit.Sha,
 		Ref:    ref.Name,
 		Author: convertUser(pr.Author),
+		Head: scm.Reference{
+			Name: pr.SourceBranch,
+			Path: scm.ExpandRef(pr.SourceBranch, "refs/heads"),
+			Sha:  commit.Sha,
+		},
+		Base: scm.Reference{
+			Name: pr.TargetBranch,
+			Path: scm.ExpandRef(pr.TargetBranch, "refs/heads"),
+			Sha:  pr.MergeBaseSHA,
+		},
 	}
 }
 

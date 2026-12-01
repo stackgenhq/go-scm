@@ -6,6 +6,7 @@ package traverse
 
 import (
 	"context"
+	"sync"
 
 	"github.com/drone/go-scm/scm"
 	"github.com/drone/go-scm/scm/scmlogger"
@@ -58,6 +59,7 @@ func ReposV2(ctx context.Context, client *scm.Client, opts scm.ListOptions) ([]*
 	if opts.MaxPage != 0 && (maxPage == 0 || maxPage > opts.MaxPage) {
 		maxPage = opts.MaxPage
 	}
+	var mu sync.Mutex
 	errGroup, ectx := errgroup.WithContext(ctx)
 	for i := meta.Page.Next; i <= maxPage; i++ {
 		opts := scm.ListOptions{Size: opts.Size, Page: i, Meta: opts.Meta}
@@ -67,7 +69,9 @@ func ReposV2(ctx context.Context, client *scm.Client, opts scm.ListOptions) ([]*
 			if err != nil {
 				return err
 			}
+			mu.Lock()
 			list = addNonNil(list, result)
+			mu.Unlock()
 			return nil
 		})
 	}

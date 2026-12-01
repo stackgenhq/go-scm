@@ -95,6 +95,59 @@ func TestPullListChanges(t *testing.T) {
 	}
 }
 
+func TestPullGetPRFileDiff(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian/atlaskit/pullrequests/1/diffstat").
+		MatchParam("path", "CONTRIBUTING.md").
+		Reply(200).
+		Type("application/json").
+		File("testdata/pr_diffstat.json")
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian/atlaskit/pullrequests/1/diff").
+		MatchParam("path", "CONTRIBUTING.md").
+		Reply(200).
+		Type("text/plain").
+		File("testdata/pr_file_diff.text")
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.PullRequests.GetPRFileDiff(context.Background(), "atlassian/atlaskit", 1, "CONTRIBUTING.md")
+	if err != nil {
+		t.Error(err)
+	}
+	if got == nil {
+		t.Fatal("Expected a change for CONTRIBUTING.md, got nil")
+	}
+	if got.Path != "CONTRIBUTING.md" {
+		t.Errorf("Unexpected path: %s", got.Path)
+	}
+	if got.Patch == "" {
+		t.Error("Expected non-empty patch")
+	}
+}
+
+func TestPullGetPRFileDiff_NotFound(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian/atlaskit/pullrequests/1/diffstat").
+		MatchParam("path", "missing.md").
+		Reply(200).
+		Type("application/json").
+		JSON(map[string]interface{}{"pagelen": 30, "values": []interface{}{}, "page": 1, "size": 0})
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.PullRequests.GetPRFileDiff(context.Background(), "atlassian/atlaskit", 1, "missing.md")
+	if err != nil {
+		t.Error(err)
+	}
+	if got != nil {
+		t.Errorf("Expected nil change for a file not in the PR, got %+v", got)
+	}
+}
+
 func TestPullMerge(t *testing.T) {
 	defer gock.Off()
 
@@ -111,10 +164,15 @@ func TestPullMerge(t *testing.T) {
 }
 
 func TestPullClose(t *testing.T) {
+	defer gock.Off()
+	gock.New("https://api.bitbucket.org").
+		Post("2.0/repositories/atlassian/atlaskit/pullrequests/1/decline").
+		Reply(200).
+		Type("application/json")
 	client, _ := New("https://api.bitbucket.org")
 	_, err := client.PullRequests.Close(context.Background(), "atlassian/atlaskit", 1)
-	if err != scm.ErrNotSupported {
-		t.Errorf("Expect Not Supported error")
+	if err != nil {
+		t.Error(err)
 	}
 }
 
@@ -136,6 +194,38 @@ func TestPullCreate(t *testing.T) {
 
 	client, _ := New("https://api.bitbucket.org")
 	got, _, err := client.PullRequests.Create(context.Background(), "atlassian/atlaskit", input)
+	if err != nil {
+		t.Error(err)
+	}
+
+	want := new(scm.PullRequest)
+	raw, _ := os.ReadFile("testdata/pr.json.golden")
+	json.Unmarshal(raw, want)
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
+	}
+}
+
+func TestPullUpdate(t *testing.T) {
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Put("/2.0/repositories/atlassian/atlaskit/pullrequests/1").
+		Reply(200).
+		Type("application/json").
+		File("testdata/pr.json")
+
+	input := &scm.PullRequestInput{
+		Title:  "IOS date picker component duplicate March issue",
+		Body:   "IOS date picker component duplicate March issue",
+		Source: "Lachlan-Vass/ios-date-picker-component-duplicate-marc-1579222909688",
+		Target: "master",
+	}
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.PullRequests.Update(context.Background(), "atlassian/atlaskit", 1, input)
 	if err != nil {
 		t.Error(err)
 	}
@@ -184,9 +274,27 @@ func TestPullRequestCommentFind(t *testing.T) {
 }
 
 func TestPullRequestListComments(t *testing.T) {
-	_, _, err := NewDefault().PullRequests.ListComments(context.Background(), "", 0, scm.ListOptions{})
-	if err != scm.ErrNotSupported {
-		t.Errorf("Expect Not Supported error")
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Get("/2.0/repositories/atlassian/atlaskit/pullrequests/12/comments").
+		Reply(200).
+		Type("application/json").
+		File("testdata/prcomments.json")
+
+	client, _ := New("https://api.bitbucket.org")
+	got, _, err := client.PullRequests.ListComments(context.Background(), "atlassian/atlaskit", 12, scm.ListOptions{})
+	if err != nil {
+		t.Error(err)
+	}
+
+	want := []*scm.Comment{}
+	raw, _ := os.ReadFile("testdata/prcomments.json.golden")
+	json.Unmarshal(raw, &want)
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Unexpected Results")
+		t.Log(diff)
 	}
 }
 
@@ -220,8 +328,15 @@ func TestPullRequestCreateComment(t *testing.T) {
 }
 
 func TestPullRequestCommentDelete(t *testing.T) {
-	_, err := NewDefault().PullRequests.DeleteComment(context.Background(), "", 0, 0)
-	if err != scm.ErrNotSupported {
-		t.Errorf("Expect Not Supported error")
+	defer gock.Off()
+
+	gock.New("https://api.bitbucket.org").
+		Delete("/2.0/repositories/atlassian/atlaskit/pullrequests/12/comments/419169807").
+		Reply(204)
+
+	client, _ := New("https://api.bitbucket.org")
+	_, err := client.PullRequests.DeleteComment(context.Background(), "atlassian/atlaskit", 12, 419169807)
+	if err != nil {
+		t.Error(err)
 	}
 }

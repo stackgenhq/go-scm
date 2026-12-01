@@ -48,6 +48,13 @@ const (
 	ActionUnpublish
 	ActionPrerelease
 	ActionRelease
+	ActionSubmitted
+	ActionDismissed
+	// merge queue
+	ActionChecksRequested
+	ActionChecksCanceled
+	// pull request reviewers
+	ActionReviewerAdded
 )
 
 // String returns the string representation of Action.
@@ -83,6 +90,18 @@ func (a Action) String() (s string) {
 		return "released"
 	case ActionReviewReady:
 		return "review_ready"
+	case ActionSubmitted:
+		return "submitted"
+	case ActionEdit:
+		return "edited"
+	case ActionDismissed:
+		return "dismissed"
+	case ActionChecksRequested:
+		return "checks_requested"
+	case ActionChecksCanceled:
+		return "checks_canceled"
+	case ActionReviewerAdded:
+		return "reviewer_added"
 	default:
 		return
 	}
@@ -132,6 +151,16 @@ func (a *Action) UnmarshalJSON(data []byte) error {
 		*a = ActionRelease
 	case "review_ready":
 		*a = ActionReviewReady
+	case "submitted":
+		*a = ActionSubmitted
+	case "dismissed":
+		*a = ActionDismissed
+	case "checks_requested":
+		*a = ActionChecksRequested
+	case "checks_canceled":
+		*a = ActionChecksCanceled
+	case "reviewer_added":
+		*a = ActionReviewerAdded
 	}
 	return nil
 }
@@ -281,6 +310,68 @@ func (v Visibility) String() (s string) {
 	default:
 		return "unknown"
 	}
+}
+
+// Status defines an enum for execution status
+type ExecutionStatus int
+
+const (
+	StatusUnknown ExecutionStatus = iota
+	StatusPending
+	StatusRunning
+	StatusSuccess
+	StatusFailed
+	StatusCanceled
+)
+
+// String returns the string representation of ExecutionStatus.
+func (k ExecutionStatus) String() string {
+	switch k {
+	case StatusSuccess:
+		return "success"
+	case StatusPending:
+		return "pending"
+	case StatusRunning:
+		return "running"
+	case StatusFailed:
+		return "failed"
+	case StatusCanceled:
+		return "canceled"
+	case StatusUnknown:
+		return "Unknown"
+	default:
+		return "unsupported"
+	}
+}
+
+// MarshalJSON returns the JSON-encoded Action.
+func (k ExecutionStatus) MarshalJSON() ([]byte, error) {
+	return json.Marshal(k.String())
+}
+
+// UnmarshalJSON unmarshales the JSON-encoded ExecutionStatus.
+func (k *ExecutionStatus) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	switch s {
+	case StatusSuccess.String():
+		*k = StatusSuccess
+	case StatusPending.String():
+		*k = StatusPending
+	case StatusPending.String():
+		*k = StatusPending
+	case StatusRunning.String():
+		*k = StatusRunning
+	case StatusFailed.String():
+		*k = StatusFailed
+	case StatusCanceled.String():
+		*k = StatusCanceled
+	default:
+		*k = StatusUnknown
+	}
+	return nil
 }
 
 const SearchTimeFormat = "2006-01-02T15:04:05Z"

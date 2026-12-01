@@ -5,8 +5,10 @@
 package bitbucket
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/drone/go-scm/scm"
@@ -37,6 +39,38 @@ func (s *pullService) ListChanges(ctx context.Context, repo string, number int, 
 	res, err := s.client.do(ctx, "GET", path, nil, out)
 	copyPagination(out.pagination, res)
 	return convertDiffstats(out), res, err
+}
+
+// GetPRFileDiff returns the changeset for a single file in a pull request.
+// Bitbucket Cloud exposes per-file diff/diffstat endpoints via a path query
+// parameter, so only the requested file is fetched (bounded). It returns a nil
+// Change when the file is not part of the pull request.
+func (s *pullService) GetPRFileDiff(ctx context.Context, repo string, prNumber int, filePath string) (*scm.Change, *scm.Response, error) {
+	escaped := url.QueryEscape(filePath)
+	statPath := fmt.Sprintf("2.0/repositories/%s/pullrequests/%d/diffstat?path=%s", repo, prNumber, escaped)
+	out := new(diffstats)
+	res, err := s.client.do(ctx, "GET", statPath, nil, out)
+	if err != nil {
+		return nil, res, err
+	}
+	changes := convertDiffstats(out)
+	var change *scm.Change
+	for _, c := range changes {
+		if c.Path == filePath || c.PrevFilePath == filePath {
+			change = c
+			break
+		}
+	}
+	if change == nil {
+		return nil, res, nil
+	}
+
+	diffPath := fmt.Sprintf("2.0/repositories/%s/pullrequests/%d/diff?path=%s", repo, prNumber, escaped)
+	raw := new(bytes.Buffer)
+	if _, diffErr := s.client.do(ctx, "GET", diffPath, nil, raw); diffErr == nil {
+		change.Patch = raw.String()
+	}
+	return change, res, nil
 }
 
 func (s *pullService) ListCommits(ctx context.Context, repo string, number int, opts scm.ListOptions) ([]*scm.Commit, *scm.Response, error) {
@@ -88,7 +122,11 @@ func (s *pullService) FindComment(ctx context.Context, repo string, index, id in
 }
 
 func (s *pullService) ListComments(ctx context.Context, repo string, index int, opts scm.ListOptions) ([]*scm.Comment, *scm.Response, error) {
-	return nil, nil, scm.ErrNotSupported
+	path := fmt.Sprintf("2.0/repositories/%s/pullrequests/%d/comments?%s", repo, index, encodeListOptions(opts))
+	out := new(prComments)
+	res, err := s.client.do(ctx, "GET", path, nil, out)
+	copyPagination(out.pagination, res)
+	return convertPullRequestCommentList(out), res, err
 }
 
 func (s *pullService) CreateComment(ctx context.Context, repo string, number int, input *scm.CommentInput) (*scm.Comment, *scm.Response, error) {
@@ -100,8 +138,19 @@ func (s *pullService) CreateComment(ctx context.Context, repo string, number int
 	return convertPullRequestComment(out), res, err
 }
 
+func (s *pullService) EditComment(ctx context.Context, repo string, number, id int, input *scm.CommentInput) (*scm.Comment, *scm.Response, error) {
+	path := fmt.Sprintf("2.0/repositories/%s/pullrequests/%d/comments/%d", repo, number, id)
+	in := &prCommentInput{}
+	in.Content.Raw = input.Body
+	out := new(prComment)
+	res, err := s.client.do(ctx, "PUT", path, in, out)
+	return convertPullRequestComment(out), res, err
+}
+
 func (s *pullService) DeleteComment(ctx context.Context, repo string, number, id int) (*scm.Response, error) {
-	return nil, scm.ErrNotSupported
+	path := fmt.Sprintf("2.0/repositories/%s/pullrequests/%d/comments/%d", repo, number, id)
+	res, err := s.client.do(ctx, "DELETE", path, nil, nil)
+	return res, err
 }
 
 type reference struct {
@@ -159,6 +208,11 @@ type prs struct {
 	Values []*pr `json:"values"`
 }
 
+type prComments struct {
+	pagination
+	Values []*prComment `json:"values"`
+}
+
 type prInput struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
@@ -207,13 +261,21 @@ func convertPullRequest(from *pr) *scm.PullRequest {
 			Sha:  from.Destination.Commit.Hash,
 		},
 		Author: scm.User{
-			Login:  from.Author.Nickname,
+			ID:     from.Author.AccountID,
 			Name:   from.Author.DisplayName,
 			Avatar: from.Author.Links.Avatar.Href,
 		},
 		Created: from.CreatedOn,
 		Updated: from.UpdatedOn,
 	}
+}
+
+func convertPullRequestCommentList(from *prComments) []*scm.Comment {
+	to := []*scm.Comment{}
+	for _, v := range from.Values {
+		to = append(to, convertPullRequestComment(v))
+	}
+	return to
 }
 
 func convertPullRequestComment(from *prComment) *scm.Comment {
@@ -229,4 +291,15 @@ func convertPullRequestComment(from *prComment) *scm.Comment {
 		Created: from.CreatedOn,
 		Updated: from.UpdatedOn,
 	}
+}
+
+// AddReaction is not supported: Bitbucket Cloud has no reactions/emoji
+// endpoint for pull request comments.
+func (s *pullService) AddReaction(context.Context, string, int, int, *scm.ReactionInput) (*scm.Reaction, *scm.Response, error) {
+	return nil, nil, scm.ErrNotSupported
+}
+
+// DeleteReaction is not supported: see AddReaction.
+func (s *pullService) DeleteReaction(context.Context, string, int, int, string) (*scm.Response, error) {
+	return nil, scm.ErrNotSupported
 }

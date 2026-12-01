@@ -33,6 +33,13 @@ type (
 		Author    Signature
 		Committer Signature
 		Link      string
+		Files     []Files
+	}
+
+	Files struct {
+		Sha      string
+		FileName string
+		Status   string
 	}
 
 	// CommitListOptions provides options for querying a
@@ -54,6 +61,15 @@ type (
 		// include account information in the response.
 		Login  string
 		Avatar string
+	}
+
+	// Pipeline Execution details
+	Execution struct {
+		Number  int
+		Status  ExecutionStatus
+		Created time.Time
+		Updated time.Time
+		URL     string
 	}
 
 	// GitService provides access to git resources.
@@ -90,6 +106,17 @@ type (
 		// of the target commit, it is up to the driver to
 		// return a 2-way or 3-way diff changeset.
 		CompareChanges(ctx context.Context, repo, source, target string, opts ListOptions) ([]*Change, *Response, error)
+	}
+
+	// CompareChangesV2Service is an optional interface implemented by
+	// git services that support CompareChangesV2.
+	CompareChangesV2Service interface {
+		// CompareChangesV2 returns the changeset between the source and
+		// target commits themselves rather than between the target and
+		// their merge base. GitHub has no such API, so its implementation
+		// behaves like CompareChanges and callers must combine both
+		// directions when the commits have diverged.
+		CompareChangesV2(ctx context.Context, repo, source, target string, opts ListOptions) ([]*Change, *Response, error)
 	}
 
 	// CreateBranch is a type alias for upstream projects

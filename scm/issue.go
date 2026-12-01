@@ -56,6 +56,20 @@ type (
 		Body string
 	}
 
+	// Reaction represents a reaction (e.g. an emoji ack) on a comment.
+	Reaction struct {
+		ID      int
+		User    User
+		Content string
+		Created time.Time
+	}
+
+	// ReactionInput provides the input fields required for
+	// adding a reaction to a comment.
+	ReactionInput struct {
+		Content string
+	}
+
 	// IssueService provides access to issue resources.
 	IssueService interface {
 		// Find returns the issue by number.
@@ -76,8 +90,19 @@ type (
 		// CreateComment creates a new issue comment.
 		CreateComment(context.Context, string, int, *CommentInput) (*Comment, *Response, error)
 
+		// EditComment edits an existing issue comment.
+		EditComment(context.Context, string, int, int, *CommentInput) (*Comment, *Response, error)
+
 		// DeleteComment deletes an issue comment.
 		DeleteComment(context.Context, string, int, int) (*Response, error)
+
+		// AddReaction adds a reaction to an issue comment.
+		AddReaction(context.Context, string, int, int, *ReactionInput) (*Reaction, *Response, error)
+
+		// DeleteReaction removes a reaction from an issue comment. The reaction
+		// id is a string since some providers (e.g. Harness Code) identify a
+		// reaction by its emoji content rather than a numeric id.
+		DeleteReaction(context.Context, string, int, int, string) (*Response, error)
 
 		// Close closes an issue.
 		Close(context.Context, string, int) (*Response, error)

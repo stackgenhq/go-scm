@@ -27,7 +27,9 @@ func (s *contentService) Find(ctx context.Context, repo, path, ref string) (*scm
 		Path: out.Path,
 		Data: raw,
 		// NB the sha returned for github rest api is the blob sha, not the commit sha
-		BlobID: out.Sha,
+		BlobID:   out.Sha,
+		Size:     out.Size,
+		Encoding: out.Encoding,
 	}, res, err
 }
 
@@ -37,14 +39,18 @@ func (s *contentService) Create(ctx context.Context, repo, path string, params *
 		Message: params.Message,
 		Branch:  params.Branch,
 		Content: params.Data,
-		Committer: commitAuthor{
+	}
+
+	// Omit author/committer fields for GitHub App signed commits (empty signature)
+	if params.Signature.Name != "" && params.Signature.Email != "" {
+		in.Committer = &commitAuthor{
 			Name:  params.Signature.Name,
 			Email: params.Signature.Email,
-		},
-		Author: commitAuthor{
+		}
+		in.Author = &commitAuthor{
 			Name:  params.Signature.Name,
 			Email: params.Signature.Email,
-		},
+		}
 	}
 
 	res, err := s.client.do(ctx, "PUT", endpoint, in, nil)
@@ -59,14 +65,18 @@ func (s *contentService) Update(ctx context.Context, repo, path string, params *
 		Content: params.Data,
 		// NB the sha passed to github rest api is the blob sha, not the commit sha
 		Sha: params.BlobID,
-		Committer: commitAuthor{
+	}
+
+	// Omit author/committer fields for GitHub App signed commits (empty signature)
+	if params.Signature.Name != "" && params.Signature.Email != "" {
+		in.Committer = &commitAuthor{
 			Name:  params.Signature.Name,
 			Email: params.Signature.Email,
-		},
-		Author: commitAuthor{
+		}
+		in.Author = &commitAuthor{
 			Name:  params.Signature.Name,
 			Email: params.Signature.Email,
-		},
+		}
 	}
 	res, err := s.client.do(ctx, "PUT", endpoint, in, nil)
 	return res, err
@@ -79,14 +89,18 @@ func (s *contentService) Delete(ctx context.Context, repo, path string, params *
 		Branch:  params.Branch,
 		// NB the sha passed to github rest api is the blob sha, not the commit sha
 		Sha: params.BlobID,
-		Committer: commitAuthor{
+	}
+
+	// Omit author/committer fields for GitHub App signed commits (empty signature)
+	if params.Signature.Name != "" && params.Signature.Email != "" {
+		in.Committer = &commitAuthor{
 			Name:  params.Signature.Name,
 			Email: params.Signature.Email,
-		},
-		Author: commitAuthor{
+		}
+		in.Author = &commitAuthor{
 			Name:  params.Signature.Name,
 			Email: params.Signature.Email,
-		},
+		}
 	}
 	res, err := s.client.do(ctx, "DELETE", endpoint, in, nil)
 	return res, err
@@ -100,20 +114,22 @@ func (s *contentService) List(ctx context.Context, repo, path, ref string, _ scm
 }
 
 type content struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Sha     string `json:"sha"`
-	Content string `json:"content"`
-	Type    string `json:"type"`
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Sha      string `json:"sha"`
+	Content  string `json:"content"`
+	Type     string `json:"type"`
+	Size     int64  `json:"size"`
+	Encoding string `json:"encoding"`
 }
 
 type contentCreateUpdate struct {
-	Branch    string       `json:"branch"`
-	Message   string       `json:"message"`
-	Content   []byte       `json:"content"`
-	Sha       string       `json:"sha"`
-	Author    commitAuthor `json:"author"`
-	Committer commitAuthor `json:"committer"`
+	Branch    string        `json:"branch"`
+	Message   string        `json:"message"`
+	Content   []byte        `json:"content"`
+	Sha       string        `json:"sha"`
+	Author    *commitAuthor `json:"author,omitempty"`
+	Committer *commitAuthor `json:"committer,omitempty"`
 }
 
 type commitAuthor struct {

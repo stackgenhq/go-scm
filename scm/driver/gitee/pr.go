@@ -44,6 +44,10 @@ func (s *pullService) ListChanges(ctx context.Context, repo string, number int, 
 	return convertPrChangeList(out), res, err
 }
 
+func (s *pullService) GetPRFileDiff(ctx context.Context, repo string, prNumber int, path string) (*scm.Change, *scm.Response, error) {
+	return nil, nil, scm.ErrNotSupported
+}
+
 func (s *pullService) ListComments(ctx context.Context, repo string, number int, opts scm.ListOptions) ([]*scm.Comment, *scm.Response, error) {
 	path := fmt.Sprintf("repos/%s/pulls/%d/comments/?%s", repo, number, encodeListOptions(opts))
 	out := []*prComment{}
@@ -112,6 +116,10 @@ func (s *pullService) CreateComment(ctx context.Context, repo string, number int
 	out := new(prComment)
 	res, err := s.client.do(ctx, "POST", path, in, out)
 	return convertPullRequestComment(out), res, err
+}
+
+func (s *pullService) EditComment(ctx context.Context, repo string, number, id int, input *scm.CommentInput) (*scm.Comment, *scm.Response, error) {
+	return nil, nil, scm.ErrNotSupported
 }
 
 func (s *pullService) DeleteComment(ctx context.Context, repo string, _ int, id int) (*scm.Response, error) {
@@ -430,4 +438,12 @@ func convertPrCommit(from *prCommit) *scm.Commit {
 			Avatar: from.Committer.AvatarURL,
 		},
 	}
+}
+
+func (s *pullService) AddReaction(context.Context, string, int, int, *scm.ReactionInput) (*scm.Reaction, *scm.Response, error) {
+	return nil, nil, scm.ErrNotSupported
+}
+
+func (s *pullService) DeleteReaction(context.Context, string, int, int, string) (*scm.Response, error) {
+	return nil, scm.ErrNotSupported
 }

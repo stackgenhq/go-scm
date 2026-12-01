@@ -5,12 +5,50 @@
 package stash
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
-	"time"
-
 	"github.com/drone/go-scm/scm"
+	"strings"
+	"time"
 )
+
+// epochOrISO stores a timestamp as epoch-milliseconds.
+// Bitbucket DC 10.3 changed createdDate/updatedDate in PR payloads from
+// integer epoch-ms to ISO 8601 strings; this type accepts both.
+type epochOrISO int64
+
+func (t *epochOrISO) UnmarshalJSON(data []byte) error {
+	// Fast path: pre-DC-10.3 integer epoch-milliseconds (e.g. 1530766870981).
+	var ms int64
+	if err := json.Unmarshal(data, &ms); err == nil {
+		*t = epochOrISO(ms)
+		return nil
+	}
+
+	// Slow path: DC-10.3+ ISO 8601 string — strip JSON quotes first.
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+
+	// Try layouts most-specific first so fractional seconds are not truncated.
+	// The no-colon variants (-0700) cover Bitbucket's +0000/+0200 style offsets
+	// which RFC3339 rejects (it requires a colon: +00:00).
+	for _, layout := range []string{
+		time.RFC3339Nano,                     // "2026-05-24T14:11:04.000Z"
+		time.RFC3339,                         // "2018-07-05T05:01:10Z"
+		"2006-01-02T15:04:05.999999999-0700", // "2018-07-05T05:01:10.000+0200"
+		"2006-01-02T15:04:05-0700",           // "2018-07-05T05:01:10+0200"
+	} {
+		if parsed, err := time.Parse(layout, s); err == nil {
+			*t = epochOrISO(parsed.UnixMilli())
+			return nil
+		}
+	}
+	return fmt.Errorf("stash: cannot parse date %q as epoch-ms or ISO 8601", s)
+}
 
 type pullService struct {
 	client *wrapper
@@ -34,7 +72,7 @@ func (s *pullService) FindComment(ctx context.Context, repo string, number int, 
 
 func (s *pullService) List(ctx context.Context, repo string, opts scm.PullRequestListOptions) ([]*scm.PullRequest, *scm.Response, error) {
 	namespace, name := scm.Split(repo)
-	path := fmt.Sprintf("rest/api/1.0/projects/%s/repos/%s/pull-requests", namespace, name)
+	path := fmt.Sprintf("rest/api/1.0/projects/%s/repos/%s/pull-requests?%s", namespace, name, encodePullRequestListOptions(opts))
 	out := new(prs)
 	res, err := s.client.do(ctx, "GET", path, nil, out)
 	if !out.pagination.LastPage.Bool {
@@ -54,6 +92,22 @@ func (s *pullService) ListChanges(ctx context.Context, repo string, number int, 
 		res.Page.Next = opts.Page + 1
 	}
 	return convertDiffstats(out), res, err
+}
+
+// GetPRFileDiff returns the changeset for a single file in a pull request.
+// Bitbucket Server exposes a per-file pull request diff endpoint, so only the
+// requested file is fetched (bounded). It returns a nil Change when the file is
+// not part of the pull request.
+func (s *pullService) GetPRFileDiff(ctx context.Context, repo string, prNumber int, filePath string) (*scm.Change, *scm.Response, error) {
+	namespace, name := scm.Split(repo)
+	path := fmt.Sprintf("rest/api/1.0/projects/%s/repos/%s/pull-requests/%d/diff/%s", namespace, name, prNumber, filePath)
+	out := new(prDiffResponse)
+	res, err := s.client.do(ctx, "GET", path, nil, out)
+	if err != nil {
+		return nil, res, err
+	}
+	change := convertPRDiff(out, filePath)
+	return change, res, nil
 }
 
 func (s *pullService) ListComments(context.Context, string, int, scm.ListOptions) ([]*scm.Comment, *scm.Response, error) {
@@ -128,6 +182,10 @@ func (s *pullService) CreateComment(ctx context.Context, repo string, number int
 	return convertPullRequestComment(out), res, err
 }
 
+func (s *pullService) EditComment(context.Context, string, int, int, *scm.CommentInput) (*scm.Comment, *scm.Response, error) {
+	return nil, nil, scm.ErrNotSupported
+}
+
 func (s *pullService) DeleteComment(context.Context, string, int, int) (*scm.Response, error) {
 	// TODO(bradrydzewski) the challenge with deleting comments is that we need to specify
 	// the comment version number. The proposal is to use 0 as the initial version number,
@@ -138,15 +196,15 @@ func (s *pullService) DeleteComment(context.Context, string, int, int) (*scm.Res
 }
 
 type pr struct {
-	ID          int    `json:"id"`
-	Version     int    `json:"version"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	State       string `json:"state"`
-	Open        bool   `json:"open"`
-	Closed      bool   `json:"closed"`
-	CreatedDate int64  `json:"createdDate"`
-	UpdatedDate int64  `json:"updatedDate"`
+	ID          int        `json:"id"`
+	Version     int        `json:"version"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	State       string     `json:"state"`
+	Open        bool       `json:"open"`
+	Closed      bool       `json:"closed"`
+	CreatedDate epochOrISO `json:"createdDate"`
+	UpdatedDate epochOrISO `json:"updatedDate"`
 	FromRef     struct {
 		ID           string     `json:"id"`
 		DisplayID    string     `json:"displayId"`
@@ -246,8 +304,8 @@ func convertPullRequest(from *pr) *scm.PullRequest {
 		Link:    extractSelfLink(from.Links.Self),
 		Closed:  from.Closed,
 		Merged:  from.State == "MERGED",
-		Created: time.Unix(from.CreatedDate/1000, 0),
-		Updated: time.Unix(from.UpdatedDate/1000, 0),
+		Created: time.Unix(int64(from.CreatedDate)/1000, 0),
+		Updated: time.Unix(int64(from.UpdatedDate)/1000, 0),
 		Head: scm.Reference{
 			Name: from.FromRef.DisplayID,
 			Path: from.FromRef.ID,
@@ -288,8 +346,8 @@ type pullRequestComment struct {
 			} `json:"self"`
 		} `json:"links"`
 	} `json:"author"`
-	CreatedDate         int64         `json:"createdDate"`
-	UpdatedDate         int64         `json:"updatedDate"`
+	CreatedDate         epochOrISO    `json:"createdDate"`
+	UpdatedDate         epochOrISO    `json:"updatedDate"`
 	Comments            []interface{} `json:"comments"`
 	Tasks               []interface{} `json:"tasks"`
 	PermittedOperations struct {
@@ -306,8 +364,8 @@ func convertPullRequestComment(from *pullRequestComment) *scm.Comment {
 	return &scm.Comment{
 		ID:      from.ID,
 		Body:    from.Text,
-		Created: time.Unix(from.CreatedDate/1000, 0),
-		Updated: time.Unix(from.UpdatedDate/1000, 0),
+		Created: time.Unix(int64(from.CreatedDate)/1000, 0),
+		Updated: time.Unix(int64(from.UpdatedDate)/1000, 0),
 		Author: scm.User{
 			Login:  from.Author.Slug,
 			Name:   from.Author.DisplayName,
@@ -315,4 +373,102 @@ func convertPullRequestComment(from *pullRequestComment) *scm.Comment {
 			Avatar: avatarLink(from.Author.EmailAddress),
 		},
 	}
+}
+
+type prDiffResponse struct {
+	Diffs []*prDiff `json:"diffs"`
+}
+
+type prDiff struct {
+	Source      *prDiffPath `json:"source"`
+	Destination *prDiffPath `json:"destination"`
+	Hunks       []*prHunk   `json:"hunks"`
+}
+
+type prDiffPath struct {
+	ToString string `json:"toString"`
+}
+
+type prHunk struct {
+	SourceLine      int          `json:"sourceLine"`
+	SourceSpan      int          `json:"sourceSpan"`
+	DestinationLine int          `json:"destinationLine"`
+	DestinationSpan int          `json:"destinationSpan"`
+	Segments        []*prSegment `json:"segments"`
+}
+
+type prSegment struct {
+	Type  string        `json:"type"`
+	Lines []*prDiffLine `json:"lines"`
+}
+
+type prDiffLine struct {
+	Line string `json:"line"`
+}
+
+func convertPRDiff(from *prDiffResponse, filePath string) *scm.Change {
+	if from == nil || len(from.Diffs) == 0 {
+		return nil
+	}
+	for _, d := range from.Diffs {
+		dst, src := "", ""
+		if d.Destination != nil {
+			dst = d.Destination.ToString
+		}
+		if d.Source != nil {
+			src = d.Source.ToString
+		}
+		if dst != filePath && src != filePath {
+			continue
+		}
+		change := &scm.Change{
+			Path:  dst,
+			Patch: renderHunks(d.Hunks),
+		}
+		if change.Path == "" {
+			change.Path = src
+			change.Deleted = true
+		}
+		if src != "" && dst != "" && src != dst {
+			change.Renamed = true
+			change.PrevFilePath = src
+		}
+		if src == "" {
+			change.Added = true
+		}
+		return change
+	}
+	return nil
+}
+
+func renderHunks(hunks []*prHunk) string {
+	var buf bytes.Buffer
+	for _, h := range hunks {
+		fmt.Fprintf(&buf, "@@ -%d,%d +%d,%d @@\n",
+			h.SourceLine, h.SourceSpan,
+			h.DestinationLine, h.DestinationSpan)
+		for _, seg := range h.Segments {
+			prefix := " "
+			switch seg.Type {
+			case "ADDED":
+				prefix = "+"
+			case "REMOVED":
+				prefix = "-"
+			}
+			for _, line := range seg.Lines {
+				buf.WriteString(prefix)
+				buf.WriteString(line.Line)
+				buf.WriteString("\n")
+			}
+		}
+	}
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+func (s *pullService) AddReaction(context.Context, string, int, int, *scm.ReactionInput) (*scm.Reaction, *scm.Response, error) {
+	return nil, nil, scm.ErrNotSupported
+}
+
+func (s *pullService) DeleteReaction(context.Context, string, int, int, string) (*scm.Response, error) {
+	return nil, scm.ErrNotSupported
 }

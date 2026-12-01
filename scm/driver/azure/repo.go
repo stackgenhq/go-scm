@@ -64,6 +64,12 @@ func (s *RepositoryService) ListV2(ctx context.Context, opts scm.RepoListOptions
 	return s.List(ctx, opts.ListOptions)
 }
 
+// ListNamespace is of no use in azure as our client already has project information
+func (s *RepositoryService) ListNamespace(ctx context.Context, _ string, opts scm.ListOptions) ([]*scm.Repository, *scm.Response, error) {
+	// Azure client already has org/proj information
+	return s.List(ctx, opts)
+}
+
 // ListHooks returns a list or repository hooks.
 func (s *RepositoryService) ListHooks(ctx context.Context, repo string, opts scm.ListOptions) ([]*scm.Hook, *scm.Response, error) {
 	// https://docs.microsoft.com/en-us/rest/api/azure/devops/hooks/subscriptions/list?view=azure-devops-rest-6.0
@@ -281,10 +287,6 @@ func convertRepositoryList(from *repositories, owner string) []*scm.Repository {
 // to the common repository structure.
 func convertRepository(from *repository, owner string) *scm.Repository {
 	namespace := []string{owner, from.Project.Name}
-	visibility := scm.VisibilityPublic
-	if from.Project.Visibility == "private" {
-		visibility = scm.VisibilityPrivate
-	}
 	return &scm.Repository{
 		ID:          from.ID,
 		Name:        from.Name,
@@ -292,9 +294,10 @@ func convertRepository(from *repository, owner string) *scm.Repository {
 		Link:        from.URL,
 		Branch:      scm.TrimRef(from.DefaultBranch),
 		Clone:       from.RemoteURL,
-		Updated:     from.Project.LastUpdateTime,
-		Visibility:  visibility,
 		CloneSSH:    from.SSHUrl,
+		Private:     scm.ConvertPrivate(from.Project.Visibility),
+		Visibility:  scm.ConvertVisibility(from.Project.Visibility),
+		Updated:     from.Project.LastUpdateTime,
 		Description: from.Project.Description,
 	}
 }
