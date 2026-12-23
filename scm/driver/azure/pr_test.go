@@ -273,42 +273,66 @@ func TestPullListError(t *testing.T) {
 }
 
 func TestPullUpdate(t *testing.T) {
+	// testdata/pr.json, the pull request being updated, targets main.
 	tests := []struct {
 		name  string
 		input scm.PullRequestInput
-		body  string
+		sent  []string
 	}{
-		{
-			name:  "all fields",
-			input: scm.PullRequestInput{Title: "test_pr", Body: "test_pr_body", Target: "main"},
-			body:  `{"title":"test_pr","description":"test_pr_body","targetRefName":"refs/heads/main"}`,
-		},
 		{
 			name:  "title only",
 			input: scm.PullRequestInput{Title: "test_pr"},
-			body:  `{"title":"test_pr"}`,
+			sent:  []string{`PATCH {"title":"test_pr"}`},
 		},
 		{
-			name:  "target only",
-			input: scm.PullRequestInput{Target: "refs/heads/main"},
-			body:  `{"targetRefName":"refs/heads/main"}`,
+			name:  "description only",
+			input: scm.PullRequestInput{Body: "test_pr_body"},
+			sent:  []string{`PATCH {"description":"test_pr_body"}`},
 		},
 		{
 			name:  "source is not sent",
 			input: scm.PullRequestInput{Title: "test_pr", Source: "other"},
-			body:  `{"title":"test_pr"}`,
+			sent:  []string{`PATCH {"title":"test_pr"}`},
+		},
+		{
+			name:  "new target only",
+			input: scm.PullRequestInput{Target: "refs/heads/develop"},
+			sent:  []string{"GET", `PATCH {"targetRefName":"refs/heads/develop"}`},
+		},
+		{
+			name:  "new target is sent apart from the other fields",
+			input: scm.PullRequestInput{Title: "test_pr", Body: "test_pr_body", Target: "develop"},
+			sent: []string{
+				"GET",
+				`PATCH {"targetRefName":"refs/heads/develop"}`,
+				`PATCH {"title":"test_pr","description":"test_pr_body"}`,
+			},
+		},
+		{
+			name:  "current target is not sent",
+			input: scm.PullRequestInput{Title: "test_pr", Body: "test_pr_body", Target: "main"},
+			sent:  []string{"GET", `PATCH {"title":"test_pr","description":"test_pr_body"}`},
+		},
+		{
+			name:  "current target only",
+			input: scm.PullRequestInput{Target: "main"},
+			sent:  []string{"GET"},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			defer gock.Off()
 
-			gock.New("https:/dev.azure.com/").
-				Patch("/ORG/PROJ/_apis/git/repositories/REPOID/pullrequests/19").
-				MatchParam("api-version", "6.0").
-				Reply(200).
-				Type("application/json").
-				File("testdata/pr.json")
+			for _, method := range []string{"GET", "PATCH"} {
+				mock := gock.New("https:/dev.azure.com/").
+					Path("/ORG/PROJ/_apis/git/repositories/REPOID/pullrequests/19").
+					MatchParam("api-version", "6.0").
+					Persist()
+				mock.Method = method
+				mock.Reply(200).
+					Type("application/json").
+					File("testdata/pr.json")
+			}
 
 			client := NewDefault("ORG", "PROJ")
 			sent := recordRequest(client)
@@ -316,8 +340,9 @@ func TestPullUpdate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sent.body != test.body {
-				t.Errorf("Want request body %s, got %s", test.body, sent.body)
+			if diff := cmp.Diff(sent.calls, test.sent); diff != "" {
+				t.Errorf("Unexpected Requests")
+				t.Log(diff)
 			}
 
 			want := new(scm.PullRequest)
@@ -326,6 +351,49 @@ func TestPullUpdate(t *testing.T) {
 
 			if diff := cmp.Diff(got, want); diff != "" {
 				t.Errorf("Unexpected Results")
+				t.Log(diff)
+			}
+		})
+	}
+}
+
+func TestPullUpdateTargetError(t *testing.T) {
+	tests := []struct {
+		name string
+		find int
+		sent []string
+	}{
+		{name: "find fails", find: 404, sent: []string{"GET"}},
+		{name: "retarget fails", find: 200, sent: []string{"GET", `PATCH {"targetRefName":"refs/heads/develop"}`}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			defer gock.Off()
+
+			found := "testdata/pr.json"
+			if test.find != 200 {
+				found = "testdata/pr_error.json"
+			}
+			gock.New("https:/dev.azure.com/").
+				Get("/ORG/PROJ/_apis/git/repositories/REPOID/pullrequests/19").
+				Reply(test.find).
+				Type("application/json").
+				File(found)
+			gock.New("https:/dev.azure.com/").
+				Patch("/ORG/PROJ/_apis/git/repositories/REPOID/pullrequests/19").
+				Reply(404).
+				Type("application/json").
+				File("testdata/pr_error.json")
+
+			client := NewDefault("ORG", "PROJ")
+			sent := recordRequest(client)
+			got, res, err := client.PullRequests.Update(context.Background(), "REPOID", 19, &scm.PullRequestInput{Title: "test_pr", Target: "develop"})
+			expectPullError(t, res, err)
+			if got != nil {
+				t.Errorf("Want no pull request, got %v", got)
+			}
+			if diff := cmp.Diff(sent.calls, test.sent); diff != "" {
+				t.Errorf("Unexpected Requests")
 				t.Log(diff)
 			}
 		})
@@ -374,22 +442,25 @@ func expectPullError(t *testing.T, res *scm.Response, err error) {
 	}
 }
 
-// recordedRequest is the query and body of the last request a client sent.
+// recordedRequest is the last query a client sent, and the method and body of
+// every request.
 type recordedRequest struct {
 	query url.Values
-	body  string
+	calls []string
 }
 
 func (r *recordedRequest) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.query = req.URL.Query()
+	call := req.Method
 	if req.Body != nil {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
 			return nil, err
 		}
-		r.body = strings.TrimSpace(string(body))
+		call += " " + strings.TrimSpace(string(body))
 		req.Body = io.NopCloser(strings.NewReader(string(body)))
 	}
+	r.calls = append(r.calls, call)
 	return http.DefaultTransport.RoundTrip(req)
 }
 

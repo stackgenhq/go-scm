@@ -92,20 +92,47 @@ func (s *pullService) Merge(ctx context.Context, repo string, number int) (*scm.
 
 // Update changes the title, description and target branch of a pull request.
 // Empty input fields are left unchanged, and the source branch cannot be changed.
+//
+// Azure DevOps ignores the title and description in a request that changes the
+// target, and rejects a target the pull request already has. The target is
+// therefore compared first and changed in its own request, so an error can leave
+// the target changed and the other fields not.
 func (s *pullService) Update(ctx context.Context, repo string, number int, input *scm.PullRequestInput) (*scm.PullRequest, *scm.Response, error) {
-	// https://docs.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/update?view=azure-devops-rest-6.0
 	if s.client.project == "" {
 		return nil, nil, ProjectRequiredError()
 	}
-	endpoint := fmt.Sprintf("%s/%s/_apis/git/repositories/%s/pullrequests/%d?api-version=6.0",
-		s.client.owner, s.client.project, repo, number)
-	in := &prUpdateInput{
+	if input.Target != "" {
+		out, res, err := s.retarget(ctx, repo, number, input.Target)
+		if err != nil {
+			return nil, res, err
+		}
+		if input.Title == "" && input.Body == "" {
+			return out, res, nil
+		}
+	}
+	return s.patch(ctx, repo, number, &prUpdateInput{
 		Title:       input.Title,
 		Description: input.Body,
+	})
+}
+
+// retarget changes the target branch, unless the pull request already has it.
+func (s *pullService) retarget(ctx context.Context, repo string, number int, target string) (*scm.PullRequest, *scm.Response, error) {
+	current, res, err := s.Find(ctx, repo, number)
+	if err != nil {
+		return nil, res, err
 	}
-	if input.Target != "" {
-		in.TargetRefName = scm.ExpandRef(input.Target, "refs/heads")
+	ref := scm.ExpandRef(target, "refs/heads")
+	if scm.ExpandRef(current.Target, "refs/heads") == ref {
+		return current, res, nil
 	}
+	return s.patch(ctx, repo, number, &prUpdateInput{TargetRefName: ref})
+}
+
+func (s *pullService) patch(ctx context.Context, repo string, number int, in *prUpdateInput) (*scm.PullRequest, *scm.Response, error) {
+	// https://docs.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/update?view=azure-devops-rest-6.0
+	endpoint := fmt.Sprintf("%s/%s/_apis/git/repositories/%s/pullrequests/%d?api-version=6.0",
+		s.client.owner, s.client.project, repo, number)
 	out := new(pr)
 	res, err := s.client.do(ctx, "PATCH", endpoint, in, out)
 	if err != nil {
