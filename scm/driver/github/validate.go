@@ -6,182 +6,62 @@ package github
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/drone/go-scm/scm"
+	"github.com/drone/go-scm/scm/driver/internal/credcheck"
 )
-
-const cleanupTimeout = 10 * time.Second
 
 // ValidateCredentials checks read, push, and pull request permissions on a
 // GitHub repository without cloning it or leaving behind a pull request.
-// This exists so callers can verify a Git configuration on large repositories
-// without hitting HTTP timeouts or polluting the repository with closed PRs.
-// Without it, callers must clone, commit, push, and open a real validation PR.
+// Without it, callers must clone, push, and open a real pull request, which
+// times out on large repositories.
+//
+// It does not use FindPerms: for a fine-grained token, GitHub reports the
+// permissions of the user there, not those of the token.
 func (s *RepositoryService) ValidateCredentials(ctx context.Context, input *scm.ValidateCredentialsInput) (*scm.ValidateCredentialsResult, *scm.Response, error) {
-	if input == nil || strings.TrimSpace(input.Repo) == "" {
-		return nil, nil, fmt.Errorf("repository is required")
+	checker := &credcheck.Checker{
+		Repositories: s,
+		Branches:     &credentialBranches{&gitService{s.client}},
+		PullRequests: s.client.PullRequests,
 	}
+	return checker.Validate(ctx, input)
+}
 
-	result := &scm.ValidateCredentialsResult{
-		CanRead:   scm.PermissionUnknown,
-		CanPush:   scm.PermissionUnknown,
-		CanOpenPR: scm.PermissionUnknown,
+// credentialBranches adapts gitService, whose CreateBranch is used as is, to
+// credcheck.Branches.
+type credentialBranches struct {
+	*gitService
+}
+
+// FindBranch reports a missing branch as nil. GitHub redirects the old name of a
+// renamed branch to the new one, so the name is compared.
+func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
+	ref, res, err := b.gitService.FindBranch(ctx, repo, escapeBranch(name))
+	if res != nil && res.Status == http.StatusNotFound {
+		return nil, res, nil
 	}
-
-	branches, res, err := s.client.Git.ListBranches(ctx, input.Repo, scm.ListOptions{Size: 100})
 	if err != nil {
-		if res != nil && (res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden || res.Status == http.StatusNotFound) {
-			result.CanRead = scm.PermissionNo
-		}
-		return result, res, err
+		return nil, res, err
 	}
-	result.CanRead = scm.PermissionYes
-
-	if len(branches) == 0 {
-		return result, res, nil
+	if ref.Name != name {
+		return nil, res, nil
 	}
-
-	targetBranch, baseSHA, res, err := s.resolveBaseBranch(ctx, input.Repo, input.BaseBranch, branches)
-	if err != nil {
-		return result, res, err
-	}
-	result.DefaultBranch = targetBranch
-	if baseSHA == "" {
-		return result, res, nil
-	}
-	result.BaseBranchFound = true
-
-	tempBranch := uniqueTempBranch(input.TempBranch, branches)
-	canPush, deleteErr, pushRes, err := s.probePush(ctx, input.Repo, tempBranch, baseSHA)
-	if err != nil {
-		return result, pushRes, err
-	}
-	result.CanPush = canPush
-	result.DeleteErr = deleteErr
-	if canPush == scm.PermissionNo {
-		return result, pushRes, nil
-	}
-
-	if !input.CheckPullRequest {
-		return result, pushRes, nil
-	}
-
-	canOpenPR, prRes := s.probePullRequest(ctx, input.Repo, targetBranch)
-	result.CanOpenPR = canOpenPR
-	return result, prRes, nil
+	return ref, res, nil
 }
 
-func (s *RepositoryService) resolveBaseBranch(ctx context.Context, repo, baseBranch string, branches []*scm.Reference) (string, string, *scm.Response, error) {
-	target := baseBranch
-	if target == "" {
-		repository, res, err := s.Find(ctx, repo)
-		if err != nil {
-			return "", "", res, err
-		}
-		target = repository.Branch
-	}
-	for _, b := range branches {
-		if b.Name == target {
-			return target, b.Sha, nil, nil
-		}
-	}
-	return target, "", nil, nil
+// DeleteBranch deletes the branch.
+func (b *credentialBranches) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
+	path := fmt.Sprintf("repos/%s/git/refs/heads/%s", repo, escapeBranch(branch.Name))
+	_, err := b.client.do(ctx, http.MethodDelete, path, nil, nil)
+	return err
 }
 
-func (s *RepositoryService) probePush(ctx context.Context, repo, branch, baseSHA string) (scm.PermissionStatus, error, *scm.Response, error) {
-	res, err := s.client.Git.CreateBranch(ctx, repo, &scm.ReferenceInput{
-		Name: branch,
-		Sha:  baseSHA,
-	})
-	if err != nil {
-		if res != nil && (res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden) {
-			return scm.PermissionNo, nil, res, nil
-		}
-		return scm.PermissionUnknown, nil, res, err
-	}
-
-	deleteErr := s.deleteTempBranch(ctx, repo, branch)
-	return scm.PermissionYes, deleteErr, res, nil
-}
-
-func (s *RepositoryService) deleteTempBranch(ctx context.Context, repo, branch string) error {
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-
-	path := fmt.Sprintf("repos/%s/git/refs/heads/%s", repo, escapePathSegments(branch))
-	res, err := s.client.do(cleanCtx, http.MethodDelete, path, nil, nil)
-	if err != nil {
-		if res != nil && (res.Status == http.StatusNotFound || res.Status == http.StatusUnprocessableEntity) {
-			return nil
-		}
-		return fmt.Errorf("delete temporary branch %q: %w", branch, err)
-	}
-	return nil
-}
-
-func (s *RepositoryService) probePullRequest(ctx context.Context, repo, targetBranch string) (scm.PermissionStatus, *scm.Response) {
-	probeBranch := "stackgen-probe-" + randomHex(8)
-	created, res, err := s.client.PullRequests.Create(ctx, repo, &scm.PullRequestInput{
-		Title:  "[skip ci] StackGen permission check",
-		Body:   "Permission probe",
-		Source: probeBranch,
-		Target: targetBranch,
-	})
-	if err == nil {
-		if created != nil && created.Number > 0 {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-			defer cancel()
-			_, _ = s.client.PullRequests.Close(cleanCtx, repo, created.Number)
-		}
-		return scm.PermissionYes, res
-	}
-	if res == nil {
-		return scm.PermissionUnknown, nil
-	}
-	switch res.Status {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return scm.PermissionNo, res
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
-		return scm.PermissionYes, res
-	default:
-		return scm.PermissionUnknown, res
-	}
-}
-
-func escapePathSegments(name string) string {
-	segments := strings.Split(name, "/")
-	for i, seg := range segments {
-		segments[i] = url.PathEscape(seg)
-	}
-	return strings.Join(segments, "/")
-}
-
-func uniqueTempBranch(preferred string, existing []*scm.Reference) string {
-	candidate := strings.TrimSpace(preferred)
-	if candidate == "" {
-		return "stackgen-validate-" + randomHex(8)
-	}
-	taken := make(map[string]bool, len(existing))
-	for _, b := range existing {
-		taken[b.Name] = true
-	}
-	if !taken[candidate] {
-		return candidate
-	}
-	return candidate + "-" + randomHex(6)
-}
-
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(buf)
+// escapeBranch escapes a branch name for use in a path and keeps its slashes.
+// Unescaped, a name such as "a#b" would address the branch "a".
+func escapeBranch(name string) string {
+	return strings.ReplaceAll(url.PathEscape(name), "%2F", "/")
 }
