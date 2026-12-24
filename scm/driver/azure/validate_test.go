@@ -13,8 +13,21 @@ import (
 	"github.com/h2non/gock"
 )
 
+func mockRepoFind(defaultBranch string) {
+	gock.New("https://dev.azure.com").
+		Get("/myorg/myproj/_apis/git/repositories/myrepo$").
+		MatchParam("api-version", "6.0").
+		Reply(200).
+		JSON(map[string]any{
+			"id":            "repo-1",
+			"name":          "myrepo",
+			"defaultBranch": "refs/heads/" + defaultBranch,
+		})
+}
+
 func TestValidateCredentialsFullAccess(t *testing.T) {
 	defer gock.Off()
+	mockRepoFind("main")
 
 	gock.New("https://dev.azure.com").
 		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -87,6 +100,7 @@ func TestValidateCredentialsFullAccess(t *testing.T) {
 
 func TestValidateCredentialsReadOnlyHTTP200UpdateFailure(t *testing.T) {
 	defer gock.Off()
+	mockRepoFind("main")
 
 	gock.New("https://dev.azure.com").
 		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -135,6 +149,7 @@ func TestValidateCredentialsReadOnlyHTTP200UpdateFailure(t *testing.T) {
 
 func TestValidateCredentialsPushOnlyNoPRPermission(t *testing.T) {
 	defer gock.Off()
+	mockRepoFind("main")
 
 	gock.New("https://dev.azure.com").
 		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -195,6 +210,7 @@ func TestValidateCredentialsPushOnlyNoPRPermission(t *testing.T) {
 
 func TestValidateCredentialsDirectPushSkipsPRProbe(t *testing.T) {
 	defer gock.Off()
+	mockRepoFind("main")
 
 	gock.New("https://dev.azure.com").
 		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -251,7 +267,7 @@ func TestValidateCredentialsEmptyBaseBranchResolvesDefault(t *testing.T) {
 		})
 
 	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo").
+		Get("/myorg/myproj/_apis/git/repositories/myrepo$").
 		MatchParam("api-version", "6.0").
 		Reply(200).
 		JSON(map[string]any{
@@ -325,6 +341,7 @@ func TestValidateCredentialsProjectRequired(t *testing.T) {
 
 func TestValidateCredentialsDeleteFailureRecorded(t *testing.T) {
 	defer gock.Off()
+	mockRepoFind("main")
 
 	gock.New("https://dev.azure.com").
 		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").

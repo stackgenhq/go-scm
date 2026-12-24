@@ -50,6 +50,9 @@ func (s *RepositoryService) ValidateCredentials(ctx context.Context, input *scm.
 		if res != nil && (res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden || res.Status == http.StatusNotFound) {
 			result.CanRead = scm.PermissionNo
 		}
+		if err.Error() == "" && res != nil {
+			err = fmt.Errorf("list branches: HTTP %d", res.Status)
+		}
 		return result, res, err
 	}
 	result.CanRead = scm.PermissionYes
@@ -58,11 +61,11 @@ func (s *RepositoryService) ValidateCredentials(ctx context.Context, input *scm.
 		return result, res, nil
 	}
 
-	targetBranch, baseSHA, res, err := s.resolveBaseBranch(ctx, input.Repo, input.BaseBranch, branches)
+	defaultBranch, targetBranch, baseSHA, res, err := s.resolveBaseBranch(ctx, input.Repo, input.BaseBranch, branches)
 	if err != nil {
 		return result, res, err
 	}
-	result.DefaultBranch = targetBranch
+	result.DefaultBranch = defaultBranch
 	if baseSHA == "" {
 		return result, res, nil
 	}
@@ -85,28 +88,31 @@ func (s *RepositoryService) ValidateCredentials(ctx context.Context, input *scm.
 
 	canOpenPR, prRes := s.probePullRequest(ctx, input.Repo, targetBranch)
 	result.CanOpenPR = canOpenPR
+	if canOpenPR == scm.PermissionYes {
+		return result, pushRes, nil
+	}
 	return result, prRes, nil
 }
 
-// resolveBaseBranch locates the requested base branch and its commit SHA in
-// branches. When baseBranch is empty, it looks up the repository's default
-// branch via Repositories.Find so callers with an empty target branch still
-// validate against the real default branch.
-func (s *RepositoryService) resolveBaseBranch(ctx context.Context, repo, baseBranch string, branches []*scm.Reference) (string, string, *scm.Response, error) {
+// resolveBaseBranch looks up the repository's default branch via
+// Repositories.Find and locates the target branch (baseBranch if non-empty,
+// otherwise the default branch) and its commit SHA in branches.
+func (s *RepositoryService) resolveBaseBranch(ctx context.Context, repo, baseBranch string, branches []*scm.Reference) (string, string, string, *scm.Response, error) {
+	repository, res, err := s.Find(ctx, repo)
+	if err != nil {
+		return "", "", "", res, err
+	}
+	defaultBranch := repository.Branch
 	target := baseBranch
 	if target == "" {
-		repository, res, err := s.Find(ctx, repo)
-		if err != nil {
-			return "", "", res, err
-		}
-		target = repository.Branch
+		target = defaultBranch
 	}
 	for _, b := range branches {
 		if b.Name == target {
-			return target, b.Sha, nil, nil
+			return defaultBranch, target, b.Sha, nil, nil
 		}
 	}
-	return target, "", nil, nil
+	return defaultBranch, target, "", nil, nil
 }
 
 // probePush creates a temporary branch at baseSHA through the Azure DevOps
