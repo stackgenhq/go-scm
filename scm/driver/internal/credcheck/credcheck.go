@@ -177,7 +177,9 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func isDenied(res *scm.Response) bool {
-	return hasStatus(res, http.StatusUnauthorized, http.StatusForbidden)
+	// 203 is included because Azure DevOps answers an invalid or expired PAT
+	// with 203 and an HTML sign-in page instead of 401.
+	return hasStatus(res, http.StatusUnauthorized, http.StatusForbidden, http.StatusNonAuthoritativeInfo)
 }
 
 func hasStatus(res *scm.Response, statuses ...int) bool {
