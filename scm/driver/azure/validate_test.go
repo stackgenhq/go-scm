@@ -62,7 +62,7 @@ func TestValidateCredentialsFullAccess(t *testing.T) {
 		})
 
 	client := NewDefault("myorg", "myproj")
-	got, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:             "myrepo",
 		BaseBranch:       "main",
 		TempBranch:       "stackgen_val",
@@ -113,7 +113,7 @@ func TestValidateCredentialsReadOnlyHTTP200UpdateFailure(t *testing.T) {
 		})
 
 	client := NewDefault("myorg", "myproj")
-	got, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:             "myrepo",
 		BaseBranch:       "main",
 		TempBranch:       "stackgen_val",
@@ -179,7 +179,7 @@ func TestValidateCredentialsPushOnlyNoPRPermission(t *testing.T) {
 		})
 
 	client := NewDefault("myorg", "myproj")
-	got, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:             "myrepo",
 		BaseBranch:       "main",
 		TempBranch:       "stackgen_val",
@@ -221,7 +221,7 @@ func TestValidateCredentialsDirectPushSkipsPRProbe(t *testing.T) {
 		})
 
 	client := NewDefault("myorg", "myproj")
-	got, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:             "myrepo",
 		BaseBranch:       "main",
 		TempBranch:       "stackgen_val",
@@ -273,7 +273,7 @@ func TestValidateCredentialsEmptyBaseBranchResolvesDefault(t *testing.T) {
 		})
 
 	client := NewDefault("myorg", "myproj")
-	got, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:             "myrepo",
 		BaseBranch:       "",
 		TempBranch:       "stackgen_val",
@@ -298,7 +298,7 @@ func TestValidateCredentialsUnauthorized(t *testing.T) {
 		JSON(map[string]any{"message": "TF400813: Unauthorized"})
 
 	client := NewDefault("myorg", "myproj")
-	got, res, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, res, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:       "myrepo",
 		BaseBranch: "main",
 	})
@@ -315,7 +315,7 @@ func TestValidateCredentialsUnauthorized(t *testing.T) {
 
 func TestValidateCredentialsProjectRequired(t *testing.T) {
 	client := NewDefault("myorg", "")
-	_, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	_, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo: "myrepo",
 	})
 	if err == nil {
@@ -361,7 +361,7 @@ func TestValidateCredentialsDeleteFailureRecorded(t *testing.T) {
 		})
 
 	client := NewDefault("myorg", "myproj")
-	got, _, err := client.Repositories.ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
 		Repo:             "myrepo",
 		BaseBranch:       "main",
 		TempBranch:       "stackgen_val",
