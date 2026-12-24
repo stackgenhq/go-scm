@@ -25,21 +25,25 @@ func mockRepoFind(defaultBranch string) {
 		})
 }
 
+// mockRefs answers a filtered ref lookup with the given ref paths.
+func mockRefs(filter string, paths ...string) {
+	refs := []map[string]any{}
+	for _, path := range paths {
+		refs = append(refs, map[string]any{"name": path, "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+	}
+	gock.New("https://dev.azure.com").
+		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
+		MatchParam("filterContains", "^"+filter+"$").
+		Reply(200).
+		JSON(map[string]any{"count": len(refs), "value": refs})
+}
+
 func TestValidateCredentialsFullAccess(t *testing.T) {
 	defer gock.Off()
 	mockRepoFind("main")
 
-	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
-		MatchParam("api-version", "6.0").
-		Reply(200).
-		JSON(map[string]any{
-			"count": 1,
-			"value": []map[string]any{
-				{"name": "refs/heads/main", "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			},
-		})
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val")
 
 	// Create temporary branch
 	gock.New("https://dev.azure.com").
@@ -102,17 +106,8 @@ func TestValidateCredentialsReadOnlyHTTP200UpdateFailure(t *testing.T) {
 	defer gock.Off()
 	mockRepoFind("main")
 
-	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
-		MatchParam("api-version", "6.0").
-		Reply(200).
-		JSON(map[string]any{
-			"count": 1,
-			"value": []map[string]any{
-				{"name": "refs/heads/main", "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			},
-		})
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val")
 
 	// Azure DevOps returns HTTP 200 with success=false for read-only tokens
 	gock.New("https://dev.azure.com").
@@ -151,17 +146,8 @@ func TestValidateCredentialsPushOnlyNoPRPermission(t *testing.T) {
 	defer gock.Off()
 	mockRepoFind("main")
 
-	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
-		MatchParam("api-version", "6.0").
-		Reply(200).
-		JSON(map[string]any{
-			"count": 1,
-			"value": []map[string]any{
-				{"name": "refs/heads/main", "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			},
-		})
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val")
 
 	gock.New("https://dev.azure.com").
 		Post("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -212,17 +198,8 @@ func TestValidateCredentialsDirectPushSkipsPRProbe(t *testing.T) {
 	defer gock.Off()
 	mockRepoFind("main")
 
-	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
-		MatchParam("api-version", "6.0").
-		Reply(200).
-		JSON(map[string]any{
-			"count": 1,
-			"value": []map[string]any{
-				{"name": "refs/heads/main", "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			},
-		})
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val")
 
 	gock.New("https://dev.azure.com").
 		Post("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -254,17 +231,8 @@ func TestValidateCredentialsDirectPushSkipsPRProbe(t *testing.T) {
 func TestValidateCredentialsEmptyBaseBranchResolvesDefault(t *testing.T) {
 	defer gock.Off()
 
-	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
-		MatchParam("api-version", "6.0").
-		Reply(200).
-		JSON(map[string]any{
-			"count": 1,
-			"value": []map[string]any{
-				{"name": "refs/heads/trunk", "objectId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
-			},
-		})
+	mockRefs("trunk", "refs/heads/trunk")
+	mockRefs("stackgen_val")
 
 	gock.New("https://dev.azure.com").
 		Get("/myorg/myproj/_apis/git/repositories/myrepo$").
@@ -307,8 +275,7 @@ func TestValidateCredentialsUnauthorized(t *testing.T) {
 	defer gock.Off()
 
 	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
+		Get("/myorg/myproj/_apis/git/repositories/myrepo$").
 		MatchParam("api-version", "6.0").
 		Reply(http.StatusUnauthorized).
 		JSON(map[string]any{"message": "TF400813: Unauthorized"})
@@ -343,17 +310,8 @@ func TestValidateCredentialsDeleteFailureRecorded(t *testing.T) {
 	defer gock.Off()
 	mockRepoFind("main")
 
-	gock.New("https://dev.azure.com").
-		Get("/myorg/myproj/_apis/git/repositories/myrepo/refs").
-		MatchParam("includeMyBranches", "true").
-		MatchParam("api-version", "6.0").
-		Reply(200).
-		JSON(map[string]any{
-			"count": 1,
-			"value": []map[string]any{
-				{"name": "refs/heads/main", "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			},
-		})
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val")
 
 	gock.New("https://dev.azure.com").
 		Post("/myorg/myproj/_apis/git/repositories/myrepo/refs").
@@ -395,10 +353,47 @@ func TestValidateCredentialsDeleteFailureRecorded(t *testing.T) {
 	}
 }
 
-func TestUniqueTempBranchAvoidsCollision(t *testing.T) {
-	existing := []*scm.Reference{{Name: "main"}, {Name: "stackgen_fixed"}}
-	got := uniqueTempBranch("stackgen_fixed", existing)
-	if got == "stackgen_fixed" {
-		t.Fatalf("expected suffixed branch name to avoid collision, got %q", got)
+func TestValidateCredentialsKeepsExistingTempBranch(t *testing.T) {
+	defer gock.Off()
+	mockRepoFind("main")
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val", "refs/heads/stackgen_val")
+
+	// Both the create and the delete must use a suffixed name.
+	gock.New("https://dev.azure.com").
+		Post("/myorg/myproj/_apis/git/repositories/myrepo/refs").
+		BodyString(`"name":"refs/heads/stackgen_val-[0-9a-f]+"`).
+		Times(2).
+		Reply(200).
+		JSON(map[string]any{"value": []map[string]any{{"success": true, "updateStatus": "succeeded"}}})
+
+	client := NewDefault("myorg", "myproj")
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+		Repo:       "myrepo",
+		TempBranch: "stackgen_val",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.CanPush != scm.PermissionYes || got.DeleteErr != nil || !gock.IsDone() {
+		t.Fatalf("expected a suffixed branch to be created and deleted, got %+v", got)
+	}
+}
+
+func TestValidateCredentialsIgnoresTagAndPartialMatches(t *testing.T) {
+	defer gock.Off()
+	mockRepoFind("trunk")
+	mockRefs("main", "refs/tags/main", "refs/heads/main-old")
+
+	client := NewDefault("myorg", "myproj")
+	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+		Repo:       "myrepo",
+		BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.CanRead != scm.PermissionYes || got.BaseBranchFound || got.CanPush != scm.PermissionUnknown {
+		t.Fatalf("expected the base branch to be missing, got %+v", got)
 	}
 }
