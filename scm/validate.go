@@ -4,6 +4,14 @@
 
 package scm
 
+import "context"
+
+// CredentialValidator is an optional interface implemented by RepositoryService
+// drivers that support validating credentials without cloning or opening a PR.
+type CredentialValidator interface {
+	ValidateCredentials(context.Context, *ValidateCredentialsInput) (*ValidateCredentialsResult, *Response, error)
+}
+
 // PermissionStatus represents the outcome of a single credential permission check.
 type PermissionStatus string
 
