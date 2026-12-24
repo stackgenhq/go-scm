@@ -377,8 +377,3 @@ func canAdmin(proj *repository) bool {
 		return false
 	}
 }
-
-// ValidateCredentials is not yet implemented for this driver.
-func (s *repositoryService) ValidateCredentials(ctx context.Context, input *scm.ValidateCredentialsInput) (*scm.ValidateCredentialsResult, *scm.Response, error) {
-	return nil, nil, scm.ErrNotSupported
-}
