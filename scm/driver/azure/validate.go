@@ -6,6 +6,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 
@@ -23,21 +24,21 @@ func (s *RepositoryService) ValidateCredentials(ctx context.Context, input *scm.
 	}
 	checker := &credcheck.Checker{
 		Repositories: s,
-		Branches:     &credentialBranches{&gitService{s.client}},
+		Provider:     &credentialProvider{&gitService{s.client}},
 		PullRequests: s.client.PullRequests,
 	}
 	return checker.Validate(ctx, input)
 }
 
-// credentialBranches adapts gitService to credcheck.Branches.
-type credentialBranches struct {
+// credentialProvider adapts gitService to credcheck.Provider.
+type credentialProvider struct {
 	git *gitService
 }
 
 // FindBranch filters on the server, so that a large repository does not return
 // every ref. The filter is a substring match that also returns tags, so the full
 // path is compared.
-func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
+func (b *credentialProvider) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
 	refs, res, err := b.git.ListBranchesV2(ctx, repo, scm.BranchListOptions{SearchTerm: url.QueryEscape(name)})
 	if err != nil {
 		return nil, res, err
@@ -52,36 +53,57 @@ func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) 
 }
 
 // CreateBranch reports a refused update, which gitService.CreateBranch does not.
-func (b *credentialBranches) CreateBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) (*scm.Response, error) {
+func (b *credentialProvider) CreateBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) (*scm.Response, error) {
 	return b.updateRef(ctx, repo, branch.Name, scm.EmptyCommit, branch.Sha)
 }
 
 // DeleteBranch deletes the branch if it still points at branch.Sha.
-func (b *credentialBranches) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
+func (b *credentialProvider) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
 	_, err := b.updateRef(ctx, repo, branch.Name, branch.Sha, scm.EmptyCommit)
 	return err
 }
 
+// RejectedMissingSource matches TF401398, which Azure DevOps also uses for a
+// missing target. The checker has already found the target.
+func (b *credentialProvider) RejectedMissingSource(err error) bool {
+	var apiErr *Error
+	return errors.As(err, &apiErr) && apiErr.TypeKey == "GitPullRequestCannotBeActivated"
+}
+
 // updateRef reads the result in the body, because Azure DevOps answers HTTP 200
 // even when it refuses the update.
-func (b *credentialBranches) updateRef(ctx context.Context, repo, name, oldSha, newSha string) (*scm.Response, error) {
+func (b *credentialProvider) updateRef(ctx context.Context, repo, name, oldSha, newSha string) (*scm.Response, error) {
 	out := new(refUpdateResult)
 	res, err := b.git.updateRef(ctx, repo, name, oldSha, newSha, out)
 	if err != nil {
 		return res, err
 	}
-	if len(out.Value) == 0 {
-		return res, fmt.Errorf("%w: empty result", credcheck.ErrDenied)
-	}
-	if !out.Value[0].Success {
-		return res, fmt.Errorf("%w: %s", credcheck.ErrDenied, out.Value[0].UpdateStatus)
-	}
-	return res, nil
+	return res, out.err()
 }
 
 type refUpdateResult struct {
 	Value []struct {
-		Success      bool   `json:"success"`
-		UpdateStatus string `json:"updateStatus"`
+		Success       bool   `json:"success"`
+		UpdateStatus  string `json:"updateStatus"`
+		CustomMessage string `json:"customMessage"`
 	} `json:"value"`
+}
+
+// err explains a refused update. Only a permission status means the caller may
+// not push, so that a lock or a policy is not reported as missing access.
+func (r *refUpdateResult) err() error {
+	if len(r.Value) == 0 {
+		return errors.New("branch update returned no result")
+	}
+	update := r.Value[0]
+	if update.Success {
+		return nil
+	}
+	switch update.UpdateStatus {
+	case "writePermissionRequired", "createBranchPermissionRequired":
+		return fmt.Errorf("%w: %s", credcheck.ErrDenied, update.UpdateStatus)
+	case "staleOldObjectId":
+		return fmt.Errorf("%w: %s", credcheck.ErrConflict, update.UpdateStatus)
+	}
+	return fmt.Errorf("branch update refused: %s %s", update.UpdateStatus, update.CustomMessage)
 }

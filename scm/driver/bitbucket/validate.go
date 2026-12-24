@@ -6,6 +6,7 @@ package bitbucket
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -22,19 +23,19 @@ import (
 func (s *repositoryService) ValidateCredentials(ctx context.Context, input *scm.ValidateCredentialsInput) (*scm.ValidateCredentialsResult, *scm.Response, error) {
 	checker := &credcheck.Checker{
 		Repositories: s,
-		Branches:     &credentialBranches{&gitService{s.client}},
+		Provider:     &credentialProvider{&gitService{s.client}},
 		PullRequests: s.client.PullRequests,
 	}
 	return checker.Validate(ctx, input)
 }
 
-// credentialBranches adapts gitService to credcheck.Branches.
-type credentialBranches struct {
+// credentialProvider adapts gitService to credcheck.Provider.
+type credentialProvider struct {
 	*gitService
 }
 
 // FindBranch reports a missing branch as nil.
-func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
+func (b *credentialProvider) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
 	ref, res, err := b.gitService.FindBranch(ctx, repo, escapeBranch(name))
 	if res != nil && res.Status == http.StatusNotFound {
 		return nil, res, nil
@@ -46,10 +47,17 @@ func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) 
 }
 
 // DeleteBranch deletes the branch.
-func (b *credentialBranches) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
+func (b *credentialProvider) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
 	path := fmt.Sprintf("2.0/repositories/%s/refs/branches/%s", repo, escapeBranch(branch.Name))
 	_, err := b.client.do(ctx, http.MethodDelete, path, nil, nil)
 	return err
+}
+
+// RejectedMissingSource matches the message Bitbucket returns for an unknown
+// source branch.
+func (b *credentialProvider) RejectedMissingSource(err error) bool {
+	var apiErr *Error
+	return errors.As(err, &apiErr) && strings.HasPrefix(apiErr.Data.Message, "source: branch not found")
 }
 
 // escapeBranch escapes each path segment of a branch name for Bitbucket's

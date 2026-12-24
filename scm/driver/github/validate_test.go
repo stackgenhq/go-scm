@@ -43,8 +43,15 @@ func mockDeleteRef(name string, status int) {
 	gock.New("https://api.github.com").Delete(testRepoPath + "/git/refs/heads/" + name + "$").Reply(status).JSON(map[string]any{})
 }
 
-func mockPull(status int) {
-	gock.New("https://api.github.com").Post(testRepoPath + "/pulls").Reply(status).JSON(map[string]any{"message": "probe"})
+func mockPull(status int, body any) {
+	gock.New("https://api.github.com").Post(testRepoPath + "/pulls").Reply(status).JSON(body)
+}
+
+// missingHead is the response captured from the provider for a source branch that
+// does not exist.
+var missingHead = map[string]any{
+	"message": "Validation Failed",
+	"errors":  []map[string]any{{"resource": "PullRequest", "field": "head", "code": "invalid"}},
 }
 
 func TestValidateCredentials(t *testing.T) {
@@ -75,7 +82,7 @@ func TestValidateCredentials(t *testing.T) {
 				mockNoBranch("feature/probe")
 				mockCreateRef(http.StatusCreated)
 				mockDeleteRef("feature/probe", http.StatusNoContent)
-				mockPull(http.StatusUnprocessableEntity)
+				mockPull(http.StatusUnprocessableEntity, missingHead)
 			},
 			want: with(yes, yes),
 		},
@@ -87,9 +94,45 @@ func TestValidateCredentials(t *testing.T) {
 				mockBranch("main")
 				mockCreateRef(http.StatusCreated)
 				mockDeleteRef("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
-				mockPull(http.StatusForbidden)
+				mockPull(http.StatusForbidden, map[string]any{})
 			},
 			want: with(yes, no),
+		},
+		{
+			name:  "generic pull request 404",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateRef(http.StatusCreated)
+				mockDeleteRef("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockPull(http.StatusNotFound, map[string]any{"message": "Not Found"})
+			},
+			want: with(yes, unknown),
+		},
+		{
+			name:  "unrelated pull request 422",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateRef(http.StatusCreated)
+				mockDeleteRef("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockPull(http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed", "errors": []map[string]any{{"field": "base", "code": "invalid"}}})
+			},
+			want: with(yes, unknown),
+		},
+		{
+			name:  "pull request errors sent as strings",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateRef(http.StatusCreated)
+				mockDeleteRef("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockPull(http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed", "errors": []string{"No commits between main and probe"}})
+			},
+			want: with(yes, unknown),
 		},
 		{
 			name:  "no push permission",

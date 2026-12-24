@@ -111,6 +111,8 @@ func (c *wrapper) do(ctx context.Context, method, path string, in, out interface
 // Error represents am Azure error.
 type Error struct {
 	Message string `json:"message"`
+	// TypeKey names the kind of failure, such as GitRepositoryNotFoundException.
+	TypeKey string `json:"typeKey"`
 }
 
 func (e *Error) Error() string {

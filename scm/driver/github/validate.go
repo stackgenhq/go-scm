@@ -6,6 +6,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -25,21 +26,21 @@ import (
 func (s *RepositoryService) ValidateCredentials(ctx context.Context, input *scm.ValidateCredentialsInput) (*scm.ValidateCredentialsResult, *scm.Response, error) {
 	checker := &credcheck.Checker{
 		Repositories: s,
-		Branches:     &credentialBranches{&gitService{s.client}},
+		Provider:     &credentialProvider{&gitService{s.client}},
 		PullRequests: s.client.PullRequests,
 	}
 	return checker.Validate(ctx, input)
 }
 
-// credentialBranches adapts gitService, whose CreateBranch is used as is, to
-// credcheck.Branches.
-type credentialBranches struct {
+// credentialProvider adapts gitService, whose CreateBranch is used as is, to
+// credcheck.Provider.
+type credentialProvider struct {
 	*gitService
 }
 
 // FindBranch reports a missing branch as nil. GitHub redirects the old name of a
 // renamed branch to the new one, so the name is compared.
-func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
+func (b *credentialProvider) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
 	ref, res, err := b.gitService.FindBranch(ctx, repo, escapeBranch(name))
 	if res != nil && res.Status == http.StatusNotFound {
 		return nil, res, nil
@@ -54,10 +55,25 @@ func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) 
 }
 
 // DeleteBranch deletes the branch.
-func (b *credentialBranches) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
+func (b *credentialProvider) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
 	path := fmt.Sprintf("repos/%s/git/refs/heads/%s", repo, escapeBranch(branch.Name))
 	_, err := b.client.do(ctx, http.MethodDelete, path, nil, nil)
 	return err
+}
+
+// RejectedMissingSource matches the validation error GitHub returns for an
+// unknown head branch.
+func (b *credentialProvider) RejectedMissingSource(err error) bool {
+	var apiErr *Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	for _, detail := range apiErr.Errors {
+		if detail.Field == "head" && detail.Code == "invalid" {
+			return true
+		}
+	}
+	return false
 }
 
 // escapeBranch escapes a branch name for use in a path and keeps its slashes.

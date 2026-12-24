@@ -25,11 +25,11 @@ func mockGet(path string, status int, body any) {
 
 func mockRepo() {
 	mockGet("", http.StatusOK, map[string]any{
-		"full_name":   "acme/infra",
-		"mainbranch":  map[string]any{"name": "main"},
-		"scm":         "git",
-		"is_private":  false,
-		"links":       map[string]any{},
+		"full_name":  "acme/infra",
+		"mainbranch": map[string]any{"name": "main"},
+		"scm":        "git",
+		"is_private": false,
+		"links":      map[string]any{},
 	})
 }
 
@@ -54,10 +54,18 @@ func mockDeleteBranch(name string, status int) {
 	gock.New("https://api.bitbucket.org").Delete(testRepoPath + "/refs/branches/" + name + "$").Reply(status).JSON(map[string]any{})
 }
 
-func mockPull(status int) {
-	gock.New("https://api.bitbucket.org").Post(testRepoPath + "/pullrequests").Reply(status).JSON(map[string]any{
-		"error": map[string]any{"message": "probe"},
-	})
+func mockPull(status int, body any) {
+	gock.New("https://api.bitbucket.org").Post(testRepoPath + "/pullrequests").Reply(status).JSON(body)
+}
+
+// missingSource is the response captured from the provider for a source branch that
+// does not exist.
+var missingSource = map[string]any{
+	"type": "error",
+	"error": map[string]any{
+		"message": "source: branch not found: stackgen-probe-1cd9de92969ca6ce",
+		"fields":  map[string]any{"source": []string{"branch not found: stackgen-probe-1cd9de92969ca6ce"}},
+	},
 }
 
 func TestValidateCredentials(t *testing.T) {
@@ -88,7 +96,7 @@ func TestValidateCredentials(t *testing.T) {
 				mockNoBranch("feature/probe")
 				mockCreateBranch(http.StatusCreated)
 				mockDeleteBranch("feature/probe", http.StatusNoContent)
-				mockPull(http.StatusBadRequest)
+				mockPull(http.StatusBadRequest, missingSource)
 			},
 			want: with(yes, yes),
 		},
@@ -100,9 +108,33 @@ func TestValidateCredentials(t *testing.T) {
 				mockBranch("main")
 				mockCreateBranch(http.StatusCreated)
 				mockDeleteBranch("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
-				mockPull(http.StatusForbidden)
+				mockPull(http.StatusForbidden, map[string]any{})
 			},
 			want: with(yes, no),
+		},
+		{
+			name:  "generic pull request 404",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateBranch(http.StatusCreated)
+				mockDeleteBranch("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockPull(http.StatusNotFound, map[string]any{})
+			},
+			want: with(yes, unknown),
+		},
+		{
+			name:  "unrelated pull request 400",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateBranch(http.StatusCreated)
+				mockDeleteBranch("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockPull(http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "title: required"}})
+			},
+			want: with(yes, unknown),
 		},
 		{
 			name:  "no push permission",

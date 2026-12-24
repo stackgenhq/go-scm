@@ -20,29 +20,38 @@ import (
 
 const cleanupTimeout = 10 * time.Second
 
-// ErrDenied is returned by Branches when the provider refuses a branch change
-// in a successful HTTP response, as Azure DevOps does.
-var ErrDenied = errors.New("branch update denied")
+// ErrDenied and ErrConflict are returned by Provider when a branch change is
+// refused in a successful HTTP response, as Azure DevOps does.
+var (
+	// ErrDenied means the caller lacks permission.
+	ErrDenied = errors.New("branch update denied")
+	// ErrConflict means the branch changed under us, for example because another
+	// check created it first.
+	ErrConflict = errors.New("branch update conflict")
+)
 
 // RepositoryFinder looks up a repository. Every scm.RepositoryService has it.
 type RepositoryFinder interface {
 	Find(ctx context.Context, repo string) (*scm.Repository, *scm.Response, error)
 }
 
-// Branches is the branch access that differs between providers.
-type Branches interface {
+// Provider is the access that differs between providers.
+type Provider interface {
 	// FindBranch returns a nil reference and no error if the branch does not exist.
 	FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error)
 	CreateBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) (*scm.Response, error)
 	// DeleteBranch deletes a branch that points at branch.Sha.
 	DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error
+	// RejectedMissingSource reports whether err is the provider's answer to a
+	// pull request whose source branch does not exist.
+	RejectedMissingSource(err error) bool
 }
 
 // Checker validates credentials without cloning or leaving a pull request behind.
 // Without it, each driver would repeat the same probing and cleanup rules.
 type Checker struct {
 	Repositories RepositoryFinder
-	Branches     Branches
+	Provider     Provider
 	PullRequests scm.PullRequestService
 }
 
@@ -96,7 +105,7 @@ func (c *Checker) checkRead(ctx context.Context, input *scm.ValidateCredentialsI
 	if name == "" {
 		return nil, res, nil
 	}
-	base, res, err := c.Branches.FindBranch(ctx, input.Repo, name)
+	base, res, err := c.Provider.FindBranch(ctx, input.Repo, name)
 	if err != nil {
 		return nil, res, wrap("find base branch", res, err)
 	}
@@ -111,7 +120,12 @@ func (c *Checker) checkPush(ctx context.Context, input *scm.ValidateCredentialsI
 		return res, err
 	}
 	branch := &scm.ReferenceInput{Name: name, Sha: sha}
-	res, err = c.Branches.CreateBranch(ctx, input.Repo, branch)
+	res, err = c.Provider.CreateBranch(ctx, input.Repo, branch)
+	if errors.Is(err, ErrConflict) {
+		// Another check took the name between the lookup and the create.
+		branch.Name += "-" + randomSuffix()
+		res, err = c.Provider.CreateBranch(ctx, input.Repo, branch)
+	}
 	if errors.Is(err, ErrDenied) || (err != nil && isDenied(res)) {
 		result.CanPush = scm.PermissionNo
 		return res, nil
@@ -123,8 +137,8 @@ func (c *Checker) checkPush(ctx context.Context, input *scm.ValidateCredentialsI
 
 	cleanCtx, cancel := cleanupContext(ctx)
 	defer cancel()
-	if err := c.Branches.DeleteBranch(cleanCtx, input.Repo, branch); err != nil {
-		result.DeleteErr = fmt.Errorf("delete temporary branch %q: %w", name, err)
+	if err := c.Provider.DeleteBranch(cleanCtx, input.Repo, branch); err != nil {
+		result.DeleteErr = fmt.Errorf("delete temporary branch %q: %w", branch.Name, err)
 	}
 	return res, nil
 }
@@ -136,7 +150,7 @@ func (c *Checker) tempBranchName(ctx context.Context, input *scm.ValidateCredent
 	if name == "" {
 		return "stackgen-validate-" + randomSuffix(), nil, nil
 	}
-	existing, res, err := c.Branches.FindBranch(ctx, input.Repo, name)
+	existing, res, err := c.Provider.FindBranch(ctx, input.Repo, name)
 	if err != nil {
 		return "", res, wrap("find temporary branch", res, err)
 	}
@@ -148,6 +162,7 @@ func (c *Checker) tempBranchName(ctx context.Context, input *scm.ValidateCredent
 
 // checkPullRequest asks for a pull request from a branch that does not exist. A
 // provider that rejects the branch, not the caller, has accepted the permission.
+// Any other failure proves nothing, so the permission stays unknown.
 func (c *Checker) checkPullRequest(ctx context.Context, repo, target string, result *scm.ValidateCredentialsResult) *scm.Response {
 	created, res, err := c.PullRequests.Create(ctx, repo, &scm.PullRequestInput{
 		Title:  "[skip ci] StackGen permission check",
@@ -164,8 +179,9 @@ func (c *Checker) checkPullRequest(ctx context.Context, repo, target string, res
 	}
 	if isDenied(res) {
 		result.CanOpenPR = scm.PermissionNo
+		return res
 	}
-	if hasStatus(res, http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity) {
+	if c.Provider.RejectedMissingSource(err) {
 		result.CanOpenPR = scm.PermissionYes
 	}
 	return res

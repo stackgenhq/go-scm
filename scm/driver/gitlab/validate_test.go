@@ -48,8 +48,14 @@ func mockDeleteBranch(name string, status int) {
 	gock.New("https://gitlab.com").Delete(testRepoPath + "/repository/branches/" + name + "$").Reply(status).JSON(map[string]any{})
 }
 
-func mockMergeRequest(status int) {
-	gock.New("https://gitlab.com").Post(testRepoPath + "/merge_requests").Reply(status).JSON(map[string]any{"message": "probe"})
+func mockMergeRequest(status int, body any) {
+	gock.New("https://gitlab.com").Post(testRepoPath + "/merge_requests").Reply(status).JSON(body)
+}
+
+// missingSource is the response captured from the provider for a source branch that
+// does not exist.
+var missingSource = map[string]any{
+	"message": map[string]any{"source_branch": []string{"does not exist"}},
 }
 
 func TestValidateCredentials(t *testing.T) {
@@ -82,7 +88,7 @@ func TestValidateCredentials(t *testing.T) {
 				mockNoBranch("feature/probe")
 				mockCreateBranch(http.StatusCreated)
 				mockDeleteBranch("feature/probe", http.StatusNoContent)
-				mockMergeRequest(http.StatusUnprocessableEntity)
+				mockMergeRequest(http.StatusBadRequest, missingSource)
 			},
 			want: with(yes, yes),
 		},
@@ -94,9 +100,33 @@ func TestValidateCredentials(t *testing.T) {
 				mockBranch("main")
 				mockCreateBranch(http.StatusCreated)
 				mockDeleteBranch("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
-				mockMergeRequest(http.StatusForbidden)
+				mockMergeRequest(http.StatusForbidden, map[string]any{})
 			},
 			want: with(yes, no),
+		},
+		{
+			name:  "generic merge request 404",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateBranch(http.StatusCreated)
+				mockDeleteBranch("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockMergeRequest(http.StatusNotFound, map[string]any{"message": "404 Not Found"})
+			},
+			want: with(yes, unknown),
+		},
+		{
+			name:  "unrelated merge request 400",
+			input: scm.ValidateCredentialsInput{CheckPullRequest: true},
+			mock: func() {
+				mockRepo()
+				mockBranch("main")
+				mockCreateBranch(http.StatusCreated)
+				mockDeleteBranch("stackgen-validate-[0-9a-f]+", http.StatusNoContent)
+				mockMergeRequest(http.StatusBadRequest, map[string]any{"message": map[string]any{"target_branch": []string{"is invalid"}}})
+			},
+			want: with(yes, unknown),
 		},
 		{
 			name:  "no push permission",

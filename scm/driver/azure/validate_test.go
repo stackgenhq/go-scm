@@ -7,6 +7,7 @@ package azure
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/drone/go-scm/scm"
@@ -74,9 +75,7 @@ func TestValidateCredentialsFullAccess(t *testing.T) {
 		Post("/myorg/myproj/_apis/git/repositories/myrepo/pullrequests").
 		MatchParam("api-version", "6.0").
 		Reply(400).
-		JSON(map[string]any{
-			"message": "TF401181: The source branch does not exist.",
-		})
+		JSON(missingSourceBody)
 
 	client := NewDefault("myorg", "myproj")
 	got, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
@@ -422,5 +421,146 @@ func TestValidateCredentialsIgnoresTagAndPartialMatches(t *testing.T) {
 	}
 	if got.CanRead != scm.PermissionYes || got.BaseBranchFound || got.CanPush != scm.PermissionUnknown {
 		t.Fatalf("expected the base branch to be missing, got %+v", got)
+	}
+}
+
+var missingSourceBody = map[string]any{
+	"typeKey": "GitPullRequestCannotBeActivated",
+	"message": "TF401398: The pull request cannot be activated because the source and/or the target branch no longer exists, or the requested refs are not branches",
+}
+
+// mockRefUpdate answers one ref update whose branch name matches name.
+func mockRefUpdate(name, status string) {
+	gock.New("https://dev.azure.com").
+		Post("/myorg/myproj/_apis/git/repositories/myrepo/refs").
+		BodyString(`"name":"refs/heads/` + name + `"`).
+		Reply(200).
+		JSON(map[string]any{"value": []map[string]any{{"success": status == "succeeded", "updateStatus": status}}})
+}
+
+func validateFullCheck(t *testing.T) (*scm.ValidateCredentialsResult, error) {
+	t.Helper()
+	got, _, err := NewDefault("myorg", "myproj").Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+		Repo:             "myrepo",
+		BaseBranch:       "main",
+		TempBranch:       "stackgen_val",
+		CheckPullRequest: true,
+	})
+	return got, err
+}
+
+func mockReadableRepo() {
+	mockRepoFind("main")
+	mockRefs("main", "refs/heads/main")
+	mockRefs("stackgen_val")
+}
+
+func TestValidateCredentialsRefusedPush(t *testing.T) {
+	tests := []struct {
+		status  string
+		want    scm.PermissionStatus
+		wantErr bool
+	}{
+		{status: "writePermissionRequired", want: scm.PermissionNo},
+		{status: "createBranchPermissionRequired", want: scm.PermissionNo},
+		{status: "rejectedByPolicy", want: scm.PermissionUnknown, wantErr: true},
+		{status: "locked", want: scm.PermissionUnknown, wantErr: true},
+		{status: "invalidRefName", want: scm.PermissionUnknown, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.status, func(t *testing.T) {
+			defer gock.Off()
+			mockReadableRepo()
+			mockRefUpdate("stackgen_val", test.status)
+
+			got, err := validateFullCheck(t)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("want error %v, got %v", test.wantErr, err)
+			}
+			if test.wantErr && !strings.Contains(err.Error(), test.status) {
+				t.Fatalf("want the Azure status in the error, got %v", err)
+			}
+			if got.CanPush != test.want || !gock.IsDone() {
+				t.Fatalf("want push=%s, got %+v", test.want, got)
+			}
+		})
+	}
+}
+
+func TestValidateCredentialsEmptyUpdateResult(t *testing.T) {
+	defer gock.Off()
+	mockReadableRepo()
+	gock.New("https://dev.azure.com").
+		Post("/myorg/myproj/_apis/git/repositories/myrepo/refs").
+		Reply(200).
+		JSON(map[string]any{"count": 0, "value": []map[string]any{}})
+
+	got, err := validateFullCheck(t)
+	if err == nil || got.CanPush != scm.PermissionUnknown {
+		t.Fatalf("want an inconclusive push with an error, got %+v, %v", got, err)
+	}
+}
+
+func TestValidateCredentialsRetriesLostRace(t *testing.T) {
+	defer gock.Off()
+	mockReadableRepo()
+	mockRefUpdate("stackgen_val", "staleOldObjectId")
+	mockRefUpdate("stackgen_val-[0-9a-f]+", "succeeded")
+	mockRefUpdate("stackgen_val-[0-9a-f]+", "succeeded")
+	gock.New("https://dev.azure.com").
+		Post("/myorg/myproj/_apis/git/repositories/myrepo/pullrequests").
+		Reply(400).
+		JSON(missingSourceBody)
+
+	got, err := validateFullCheck(t)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.CanPush != scm.PermissionYes || got.CanOpenPR != scm.PermissionYes || got.DeleteErr != nil || !gock.IsDone() {
+		t.Fatalf("want the retry to pass, got %+v", got)
+	}
+}
+
+func TestValidateCredentialsGivesUpAfterSecondConflict(t *testing.T) {
+	defer gock.Off()
+	mockReadableRepo()
+	mockRefUpdate("stackgen_val", "staleOldObjectId")
+	mockRefUpdate("stackgen_val-[0-9a-f]+", "staleOldObjectId")
+
+	got, err := validateFullCheck(t)
+	if err == nil || got.CanPush != scm.PermissionUnknown || !gock.IsDone() {
+		t.Fatalf("want an inconclusive push with an error, got %+v, %v", got, err)
+	}
+}
+
+func TestValidateCredentialsUnrelatedPullRequestErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   map[string]any
+	}{
+		{name: "generic 404", status: 404, body: map[string]any{"message": "Page not found"}},
+		{name: "repository not found", status: 404, body: map[string]any{"typeKey": "GitRepositoryNotFoundException", "message": "TF401019"}},
+		{name: "unrelated 400", status: 400, body: map[string]any{"typeKey": "InvalidArgumentValueException", "message": "Invalid argument value."}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			defer gock.Off()
+			mockReadableRepo()
+			mockRefUpdate("stackgen_val", "succeeded")
+			mockRefUpdate("stackgen_val", "succeeded")
+			gock.New("https://dev.azure.com").
+				Post("/myorg/myproj/_apis/git/repositories/myrepo/pullrequests").
+				Reply(test.status).
+				JSON(test.body)
+
+			got, err := validateFullCheck(t)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.CanOpenPR != scm.PermissionUnknown || !gock.IsDone() {
+				t.Fatalf("want pr=unknown, got %+v", got)
+			}
+		})
 	}
 }

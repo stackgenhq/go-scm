@@ -6,6 +6,7 @@ package gitlab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,19 +22,19 @@ import (
 func (s *repositoryService) ValidateCredentials(ctx context.Context, input *scm.ValidateCredentialsInput) (*scm.ValidateCredentialsResult, *scm.Response, error) {
 	checker := &credcheck.Checker{
 		Repositories: s,
-		Branches:     &credentialBranches{&gitService{s.client}},
+		Provider:     &credentialProvider{&gitService{s.client}},
 		PullRequests: s.client.PullRequests,
 	}
 	return checker.Validate(ctx, input)
 }
 
-// credentialBranches adapts gitService to credcheck.Branches.
-type credentialBranches struct {
+// credentialProvider adapts gitService to credcheck.Provider.
+type credentialProvider struct {
 	*gitService
 }
 
 // FindBranch reports a missing branch as nil.
-func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
+func (b *credentialProvider) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {
 	ref, res, err := b.gitService.FindBranch(ctx, repo, escapeBranch(name))
 	if res != nil && res.Status == http.StatusNotFound {
 		return nil, res, nil
@@ -45,10 +46,25 @@ func (b *credentialBranches) FindBranch(ctx context.Context, repo, name string) 
 }
 
 // DeleteBranch deletes the branch.
-func (b *credentialBranches) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
+func (b *credentialProvider) DeleteBranch(ctx context.Context, repo string, branch *scm.ReferenceInput) error {
 	path := fmt.Sprintf("api/v4/projects/%s/repository/branches/%s", encode(repo), escapeBranch(branch.Name))
 	_, err := b.client.do(ctx, http.MethodDelete, path, nil, nil)
 	return err
+}
+
+// RejectedMissingSource matches the field error GitLab returns for an unknown
+// source branch.
+func (b *credentialProvider) RejectedMissingSource(err error) bool {
+	var apiErr *Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	for _, message := range apiErr.Fields["source_branch"] {
+		if message == "does not exist" {
+			return true
+		}
+	}
+	return false
 }
 
 // escapeBranch escapes a branch name for use in a GitLab path.
