@@ -296,6 +296,33 @@ func TestValidateCredentialsUnauthorized(t *testing.T) {
 	}
 }
 
+func TestValidateCredentialsInvalidTokenHTTP203(t *testing.T) {
+	defer gock.Off()
+
+	// Azure DevOps answers an invalid PAT with 203 and an HTML sign-in page.
+	gock.New("https://dev.azure.com").
+		Get("/myorg/myproj/_apis/git/repositories/myrepo$").
+		MatchParam("api-version", "6.0").
+		Reply(http.StatusNonAuthoritativeInfo).
+		Type("text/html").
+		BodyString("<html><head><title>Sign in</title></head><body>Sign in</body></html>")
+
+	client := NewDefault("myorg", "myproj")
+	got, res, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
+		Repo:       "myrepo",
+		BaseBranch: "main",
+	})
+	if err == nil {
+		t.Fatalf("expected error on 203")
+	}
+	if res == nil || res.Status != http.StatusNonAuthoritativeInfo {
+		t.Fatalf("expected 203 response, got %+v", res)
+	}
+	if got.CanRead != scm.PermissionNo {
+		t.Fatalf("expected CanRead=no, got %s", got.CanRead)
+	}
+}
+
 func TestValidateCredentialsProjectRequired(t *testing.T) {
 	client := NewDefault("myorg", "")
 	_, _, err := client.Repositories.(scm.CredentialValidator).ValidateCredentials(context.Background(), &scm.ValidateCredentialsInput{
