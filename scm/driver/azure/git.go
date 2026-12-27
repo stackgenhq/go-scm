@@ -21,13 +21,18 @@ func (s *gitService) CreateBranch(ctx context.Context, repo string, params *scm.
 	if s.client.project == "" {
 		return nil, ProjectRequiredError()
 	}
-	endpoint := fmt.Sprintf("%s/%s/_apis/git/repositories/%s/refs?api-version=6.0", s.client.owner, s.client.project, repo)
+	return s.updateRef(ctx, repo, params.Name, scm.EmptyCommit, params.Sha, nil)
+}
 
+// updateRef moves a branch from oldSha to newSha. scm.EmptyCommit as oldSha
+// creates the branch, and as newSha deletes it.
+func (s *gitService) updateRef(ctx context.Context, repo, name, oldSha, newSha string, out interface{}) (*scm.Response, error) {
+	endpoint := fmt.Sprintf("%s/%s/_apis/git/repositories/%s/refs?api-version=6.0", s.client.owner, s.client.project, repo)
 	in := make(crudBranch, 1)
-	in[0].Name = scm.ExpandRef(params.Name, "refs/heads")
-	in[0].NewObjectID = params.Sha
-	in[0].OldObjectID = "0000000000000000000000000000000000000000"
-	return s.client.do(ctx, "POST", endpoint, in, nil)
+	in[0].Name = scm.ExpandRef(name, "refs/heads")
+	in[0].OldObjectID = oldSha
+	in[0].NewObjectID = newSha
+	return s.client.do(ctx, "POST", endpoint, in, out)
 }
 
 func (s *gitService) FindBranch(ctx context.Context, repo, name string) (*scm.Reference, *scm.Response, error) {

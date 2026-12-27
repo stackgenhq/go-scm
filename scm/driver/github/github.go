@@ -124,6 +124,14 @@ func (c *wrapper) do(ctx context.Context, method, path string, in, out interface
 // Error represents a Github error.
 type Error struct {
 	Message string `json:"message"`
+	// Errors lists the fields GitHub rejected in a validation failure.
+	Errors []ErrorDetail `json:"errors"`
+}
+
+// ErrorDetail is one rejected field of a GitHub validation failure.
+type ErrorDetail struct {
+	Field string `json:"field"`
+	Code  string `json:"code"`
 }
 
 func (e *Error) Error() string {

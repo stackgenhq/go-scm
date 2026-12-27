@@ -123,6 +123,27 @@ func (c *wrapper) do(ctx context.Context, method, path string, in, out interface
 // Error represents a GitLab error.
 type Error struct {
 	Message string `json:"message"`
+	// Fields holds the per-field messages of a validation failure, which GitLab
+	// sends as an object in place of the message string.
+	Fields map[string][]string `json:"-"`
+}
+
+// UnmarshalJSON accepts both shapes of the GitLab message. Without it, a
+// validation failure decodes to an empty Error.
+func (e *Error) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Message json.RawMessage `json:"message"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if len(raw.Message) == 0 {
+		return nil
+	}
+	if raw.Message[0] == '{' {
+		return json.Unmarshal(raw.Message, &e.Fields)
+	}
+	return json.Unmarshal(raw.Message, &e.Message)
 }
 
 func (e *Error) Error() string {
