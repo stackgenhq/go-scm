@@ -165,7 +165,7 @@ func (c *Checker) tempBranchName(ctx context.Context, input *scm.ValidateCredent
 // Any other failure proves nothing, so the permission stays unknown.
 func (c *Checker) checkPullRequest(ctx context.Context, repo, target string, result *scm.ValidateCredentialsResult) *scm.Response {
 	created, res, err := c.PullRequests.Create(ctx, repo, &scm.PullRequestInput{
-		Title:  "[skip ci] StackGen permission check",
+		Title:  "StackGen permission check",
 		Body:   "Permission probe",
 		Source: "stackgen-probe-" + randomSuffix(),
 		Target: target,
